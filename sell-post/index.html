@@ -53,12 +53,12 @@
 <div class="card">
   <div class="row">
     <div><label>模式</label><select id="mode"><option value="sell">出售</option><option value="buy">徵求</option></select></div>
-    <div><label>地區</label><input id="region" placeholder="例：台南"></div>
+    <div><label>地區</label><input id="region" placeholder="例：台南永康"></div>
   </div>
   <div id="items"></div>
   <p><button class="ghost" id="addItem">＋ 新增零件</button></p>
   <div class="row">
-    <div><label>交易方式（逗號分隔）</label><input id="methods" placeholder="面交, 賣貨便"></div>
+    <div><label>交易方式（逗號分隔）</label><input id="methods" placeholder="面交, 7-11賣貨便"></div>
     <div><label>議價</label><input id="negotiable" placeholder="可小議"></div>
     <div><label>PTT 聯絡方式</label><input id="contactPtt" placeholder="站內信"></div>
     <div><label>Facebook 聯絡方式</label><input id="contactFb" placeholder="私訊"></div>
@@ -251,7 +251,8 @@ $("testSync").onclick = async () => {
   catch (err) { setSyncStatus(`連線失敗：${err.message}`); }
 };
 // init: apply remembered defaults like the Space version
-fill(applyDefaults({mode:"sell",items:[{}],common:{}}, load(DEFAULTS_KEY, {})));
+const SPACE_DEFAULTS = { region: "台南永康", methods: ["面交", "7-11賣貨便"], contactPtt: "站內信", contactFb: "私訊", negotiable: "", other: "" };
+fill(applyDefaults({mode:"sell",items:[{}],common:{}}, load(DEFAULTS_KEY, SPACE_DEFAULTS)));
 refreshDraftList();
 fillSyncForm();
 if (syncConfig.enabled) runSync();

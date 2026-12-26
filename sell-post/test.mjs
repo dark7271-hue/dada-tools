@@ -5,10 +5,10 @@ let n = 0;
 const eq = (a, b, msg) => { assert.strictEqual(a, b, msg); n++; };
 const has = (s, sub, msg) => { assert.ok(s.includes(sub), msg); n++; };
 
-eq(formatPrice(1800), "NT$1,800", "price format");
-eq(formatPrice("900"), "NT$900", "price string");
-eq(formatPrice(""), "價格另議", "empty price");
-eq(formatPrice(0), "價格另議", "zero price");
+eq(formatPrice(1800), "1,800元", "price format");
+eq(formatPrice("900"), "900元", "price string");
+eq(formatPrice(""), "", "empty price");
+eq(formatPrice("500-800"), "500-800元", "price range");
 
 const payload = {
   mode: "sell",
@@ -20,10 +20,10 @@ const payload = {
 };
 
 const ptt = generatePost(payload, "ptt");
-has(ptt.title, "[售/台南]", "ptt title");
-has(ptt.body, "NT$900", "ptt price");
-has(ptt.body, "×2", "qty shown");
-has(ptt.body, "聯絡方式：站內信", "ptt contact");
+has(ptt.title, "[賣/台南/皆可] DDR4 3200 8GB x2/GTX 1070", "ptt title");
+has(ptt.body, "1.  900元（可小議）", "ptt price");
+has(ptt.body, "x2", "qty shown");
+has(ptt.body, "◎聯絡方式：站內信", "ptt contact");
 assert.ok(!ptt.body.includes("私訊"), "fb contact not in ptt"); n++;
 
 const fb = generatePost(payload, "facebook");
@@ -31,24 +31,24 @@ has(fb.title, "【售】", "fb title");
 has(fb.body, "聯絡方式：私訊", "fb contact");
 
 const buy = generatePost({ ...payload, mode: "buy" }, "ptt");
-has(buy.title, "[徵/台南]", "buy title");
-has(buy.body, "徵求以下零件", "buy body");
+has(buy.title, "[徵/台南/皆可]", "buy title");
+has(buy.body, "◎徵求價格：", "buy body");
 
 eq(validatePayload(payload).length, 0, "valid payload");
 eq(validatePayload({ items: [] }).length, 1, "empty items error");
 has(validatePayload({ items: [{ price: "100" }] })[0], "缺少名稱", "missing name error");
 
 const empty = generatePost({ mode: "sell", items: [], common: {} }, "ptt");
-has(empty.title, "電腦零件", "fallback title");
+has(empty.title, "（未填零件名稱）", "fallback title");
 
 console.log(`PASS ${n} assertions`);
 
 // --- alignment with Space version: photos, link, drafts, defaults ---
 import { photoUrls, normalizeDefaults, applyDefaults, upsertDraft, duplicateDraft, deleteDraft } from "./generator.js";
 const withPhotos = generatePost({mode:"sell",items:[{name:"RX580",price:"1038",link:"https://example.com/item",photos:["https://img.example/a.jpg",{directUrl:"https://img.example/b.jpg",pageUrl:"https://img.example/p"}]}],common:{}},"ptt");
-has(withPhotos.body,"連結：https://example.com/item","item link");
-has(withPhotos.body,"照片1：https://img.example/a.jpg","photo string");
-has(withPhotos.body,"照片2：https://img.example/b.jpg","photo directUrl preferred");
+has(withPhotos.body,"https://example.com/item","item link in photos");
+has(withPhotos.body,"https://img.example/a.jpg","photo string");
+has(withPhotos.body,"https://img.example/b.jpg","photo directUrl preferred");
 eq(photoUrls({photos:[{pageUrl:"https://img.example/p"}]})[0],"https://img.example/p","photo pageUrl fallback");
 eq(photoUrls({}).length,0,"no photos");
 
@@ -68,3 +68,48 @@ drafts = deleteDraft(drafts, 2);
 eq(drafts.length,2,"delete draft"); assert.ok(!drafts.some(d=>d.id===2)); n++;
 eq(duplicateDraft(drafts, 12345).length,2,"duplicate missing id no-op");
 console.log(`PASS total ${n} assertions (incl. alignment)`);
+
+
+// --- screenshot alignment: exact title/body, line by line ---
+const shot = generatePost({
+  mode: "sell",
+  items: [
+    { name: "I5-9500", price: "1300", condition: "功能正常",
+      photos: ["https://i.meee.com.tw/nCC5BDp.jpg", "https://i.meee.com.tw/45by7S6.png"] },
+    { name: "E3-1260L V5", price: "400", condition: "功能正常",
+      photos: ["https://i.meee.com.tw/PNDtk8C.jpg"] },
+  ],
+  common: { region: "台南永康", methods: ["面交", "7-11賣貨便"], contactPtt: "站內信" },
+}, "ptt");
+eq(shot.title, "[賣/台南永康/皆可] I5-9500/E3-1260L V5", "screenshot title");
+eq(shot.body, [
+  "◎硬體型號：",
+  "1.  I5-9500",
+  "2.  E3-1260L V5",
+  "",
+  "◎欲售價格：",
+  "1.  1,300元",
+  "2.  400元",
+  "",
+  "◎品樣狀況：",
+  "1.  功能正常",
+  "2.  功能正常",
+  "",
+  "◎實物照片：",
+  "1.",
+  "https://i.meee.com.tw/nCC5BDp.jpg",
+  "",
+  "https://i.meee.com.tw/45by7S6.png",
+  "2.",
+  "https://i.meee.com.tw/PNDtk8C.jpg",
+  "",
+  "◎交易方式：面交、7-11賣貨便",
+  "",
+  "◎交易地區：台南永康",
+  "",
+  "◎聯絡方式：站內信",
+].join("\n"), "screenshot body exact");
+// free-text methods from old web defaults normalize to canonical tokens
+import { normalizeMethods } from "./generator.js";
+eq(normalizeMethods(["台南面交或賣貨便"]).join("、"), "面交、7-11賣貨便", "methods normalize");
+console.log(`PASS screenshot alignment, total ${n} assertions`);

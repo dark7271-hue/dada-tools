@@ -2,9 +2,15 @@
 // Original reimplementation from functional spec (field structure only).
 
 export function formatPrice(price) {
-  const n = Number(String(price ?? "").replace(/[^0-9.]/g, ""));
-  if (!Number.isFinite(n) || n <= 0) return "價格另議";
-  return `NT$${Math.round(n).toLocaleString("en-US")}`;
+  const text = String(price ?? "").trim();
+  if (!text) return "";
+  if (!/\d/.test(text)) return text;
+  const withCommas = text.replace(/\d{1,3}(?:,\d{3})+|\d+/g, m =>
+    Number(m.replace(/,/g, "")).toLocaleString("en-US"));
+  if (withCommas.endsWith("元")) return withCommas;
+  const suffix = withCommas.match(/(內|以下|以上|上下|左右)$/);
+  if (suffix) return `${withCommas.slice(0, -suffix[0].length)}元${suffix[0]}`;
+  return `${withCommas}元`;
 }
 
 // Accept photo entries as strings or {directUrl,pageUrl,name} objects.
@@ -13,46 +19,135 @@ export function photoUrls(item) {
   return photos.map(p => typeof p === "string" ? p.trim() : (p?.directUrl || p?.pageUrl || "").trim()).filter(Boolean);
 }
 
-function itemLines(item, index) {
-  const lines = [];
-  const qty = item.qty && Number(item.qty) > 1 ? ` ×${item.qty}` : "";
-  lines.push(`${index + 1}. ${item.name || "（未命名零件）"}${qty} — ${formatPrice(item.price)}`);
-  if (item.condition) lines.push(`   狀況：${item.condition}`);
-  if (item.warranty) lines.push(`   保固：${item.warranty}`);
-  if (item.note) lines.push(`   備註：${item.note}`);
-  if (item.link) lines.push(`   連結：${item.link}`);
-  photoUrls(item).forEach((url, i) => lines.push(`   照片${i + 1}：${url}`));
-  return lines;
+function qtySuffix(qty) {
+  const q = String(qty ?? "").trim();
+  if (!q || q === "1") return "";
+  if (/^\d+$/.test(q)) return ` x${q}`;
+  if (/^[xX×]/.test(q)) return ` ${q}`;
+  return ` ${q}`;
 }
+function itemTitleName(item) { return `${String(item?.name ?? "").trim()}${qtySuffix(item?.qty)}`.trim(); }
 
-function commonLines(common, platform) {
-  const lines = [];
-  if (common.region) lines.push(`地區：${common.region}`);
-  if (Array.isArray(common.methods) && common.methods.length)
-    lines.push(`交易方式：${common.methods.join("、")}`);
-  if (common.negotiable) lines.push(`議價：${common.negotiable}`);
-  const contact = platform === "ptt" ? common.contactPtt : common.contactFb;
-  if (contact) lines.push(`聯絡方式：${contact}`);
-  if (common.other) lines.push(common.other);
-  return lines;
+// Normalize free-text methods (e.g. "台南面交或賣貨便") to canonical tokens.
+export function normalizeMethods(methods) {
+  const raw = Array.isArray(methods) ? methods : [methods ?? ""];
+  const out = [];
+  for (const entry of raw) {
+    for (const part of String(entry).split(/[,，、\/或]/).map(x => x.trim()).filter(Boolean)) {
+      let token = part;
+      if (part.includes("賣貨便")) token = "7-11賣貨便";
+      else if (part.includes("面交")) token = "面交";
+      else if (part.includes("自取")) token = "自取";
+      else if (part.includes("郵寄")) token = "郵寄";
+      else if (part.includes("宅急便")) token = "宅急便";
+      else if (part.includes("皆可")) token = "皆可";
+      if (!out.includes(token)) out.push(token);
+    }
+  }
+  return out;
+}
+function titleMethod(methods) {
+  if (!methods.length || methods.includes("皆可")) return "皆可";
+  if (methods.length === 1) return methods[0];
+  const inPerson = methods.some(m => m === "面交" || m === "自取");
+  const shipping = methods.some(m => m !== "面交" && m !== "自取");
+  if (inPerson && shipping) return "皆可";
+  return inPerson ? "面交" : "寄送";
+}
+function methodsText(methods) {
+  if (!methods.length) return "";
+  const rest = methods.filter(m => m !== "皆可");
+  if (methods.includes("皆可")) return rest.length ? `${rest.join("、")}皆可` : "皆可";
+  return methods.join("、");
+}
+// Multi-item section: "◎label：\n1.  value\n2.  value" (screenshot format).
+function pttSection(label, values) {
+  if (values.length <= 1) return `◎${label}：${values[0] ?? ""}`;
+  return `◎${label}：\n${values.map((v, i) => `${i + 1}.  ${v}`.trimEnd()).join("\n")}`;
+}
+function pttOptionalSection(label, values, keepLabelWhenEmpty = false) {
+  const filled = values.map((value, index) => ({ value, index })).filter(e => String(e.value).trim());
+  if (!filled.length) return keepLabelWhenEmpty ? `◎${label}：` : null;
+  if (values.length <= 1) return `◎${label}：${filled[0].value}`;
+  return `◎${label}：\n${filled.map(({ value, index }) => `${index + 1}.  ${value}`.trimEnd()).join("\n")}`;
+}
+// Photos: number on its own line, direct links one per line, blank line between links.
+function photoSection(label, items, urlsOf) {
+  const perItem = items.map(urlsOf);
+  if (!perItem.some(u => u.length)) return null;
+  if (items.length <= 1) return `◎${label}：\n${perItem[0].join("\n\n")}`;
+  const blocks = perItem.map((urls, i) => urls.length ? `${i + 1}.\n${urls.join("\n\n")}` : null).filter(Boolean);
+  return `◎${label}：\n${blocks.join("\n")}`;
 }
 
 // payload: { mode: "sell"|"buy", items: [...], common: {...} }
 export function generatePost(payload, platform = "ptt") {
   const mode = payload?.mode === "buy" ? "buy" : "sell";
+  const sell = mode === "sell";
   const items = Array.isArray(payload?.items) ? payload.items.filter(i => i && (i.name || i.price)) : [];
   const common = payload?.common ?? {};
-  const verb = mode === "sell" ? "售" : "徵";
-  const names = items.map(i => i.name).filter(Boolean).join("、") || "電腦零件";
-  const title = platform === "ptt"
-    ? `[${verb}/${common.region || "台灣"}] ${names}`
-    : `【${verb}】${names}`;
-  const body = [];
-  body.push(mode === "sell" ? "出售以下零件：" : "徵求以下零件：");
-  items.forEach((item, i) => body.push(...itemLines(item, i)));
-  body.push("");
-  body.push(...commonLines(common, platform));
-  return { title, body: body.join("\n").trim() };
+  const methods = normalizeMethods(common.methods);
+  const names = items.map(itemTitleName).filter(Boolean);
+  const titleNames = names.length ? names.join("/") : "（未填零件名稱）";
+  if (platform !== "ptt") {
+    const title = `【${sell ? "售" : "徵"}】${titleNames}`;
+    const multi = items.length > 1;
+    const blocks = items.map((item, index) => {
+      const lines = [multi ? `${index + 1}. ${itemTitleName(item) || "（未填零件名稱）"}` : `零件：${itemTitleName(item) || "（未填零件名稱）"}`];
+      const price = formatPrice(item.price);
+      if (price) lines.push(`${sell ? "價格" : "預算"}：${price}`);
+      if (item.condition?.trim()) lines.push(`${sell ? "狀況" : "細項希望"}：${item.condition.trim()}`);
+      if (sell && item.warranty?.trim()) lines.push(`保固：${item.warranty.trim()}`);
+      const urls = [String(item.link ?? "").trim(), ...photoUrls(item)].filter(Boolean);
+      if (sell && urls.length) lines.push(urls.length === 1 ? `照片：${urls[0]}` : `照片：\n${urls.join("\n")}`);
+      if (!sell && item.link?.trim()) lines.push(`參考連結：${item.link.trim()}`);
+      if (item.note?.trim()) lines.push(`備註：${item.note.trim()}`);
+      return lines.join("\n");
+    });
+    const footer = [];
+    if (methodsText(methods)) footer.push(`交易方式：${methodsText(methods)}`);
+    if (common.region?.trim()) footer.push(`交易地區：${common.region.trim()}`);
+    footer.push(`聯絡方式：${common.contactFb?.trim() || "私訊"}`);
+    if (common.negotiable) footer.push(`議價：${common.negotiable}`);
+    if (common.other?.trim()) footer.push(common.other.trim());
+    return { title, body: [...blocks, footer.join("\n")].join("\n\n") };
+  }
+  const regionTitle = String(common.region ?? "").trim().replace(/\s+/g, "") || "全國";
+  const title = `[${sell ? "賣" : "徵"}/${regionTitle}/${titleMethod(methods)}] ${titleNames}`;
+  const priceValues = items.map(item => {
+    const price = formatPrice(item.price);
+    return price && common.negotiable ? `${price}（${common.negotiable}）` : price;
+  });
+  const conditionValues = items.map(item => {
+    const parts = [];
+    if (item.condition?.trim()) parts.push(item.condition.trim());
+    if (item.note?.trim()) parts.push(`備註：${item.note.trim()}`);
+    return parts.join("\n");
+  });
+  const sections = [
+    pttSection("硬體型號", items.map(itemTitleName)),
+    pttSection(sell ? "欲售價格" : "徵求價格", priceValues),
+  ];
+  const cond = pttOptionalSection(sell ? "品樣狀況" : "細項希望", conditionValues);
+  if (cond) sections.push(cond);
+  if (sell) {
+    const photos = photoSection("實物照片", items, item => [String(item.link ?? "").trim(), ...photoUrls(item)].filter(Boolean));
+    if (photos) sections.push(photos);
+    const warranty = pttOptionalSection("保固證明", items.map(i => String(i.warranty ?? "").trim()));
+    if (warranty) sections.push(warranty);
+  } else {
+    const ref = pttOptionalSection("參考網頁", items.map(i => String(i.link ?? "").trim()), true);
+    if (ref) sections.push(ref);
+  }
+  sections.push(`◎交易方式：${methodsText(methods)}`);
+  sections.push(`◎交易地區：${String(common.region ?? "").trim()}`);
+  sections.push(`◎聯絡方式：${common.contactPtt?.trim() || "站內信"}`);
+  let body = sections.join("\n\n");
+  const extras = [];
+  if (common.negotiable && priceValues.every(v => !v)) extras.push(`※ ${common.negotiable}`);
+  if (common.other?.trim()) extras.push(common.other.trim());
+  if (extras.length) body += `\n\n${extras.join("\n")}`;
+  return { title, body };
 }
 
 export function validatePayload(payload) {
