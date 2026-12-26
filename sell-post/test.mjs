@@ -113,3 +113,16 @@ eq(shot.body, [
 import { normalizeMethods } from "./generator.js";
 eq(normalizeMethods(["台南面交或賣貨便"]).join("、"), "面交、7-11賣貨便", "methods normalize");
 console.log(`PASS screenshot alignment, total ${n} assertions`);
+
+// --- UI alignment: warnings + empty FB ---
+import { buildWarnings } from "./generator.js";
+const w = buildWarnings({ mode: "buy", items: [{ name: "", price: "" }], common: {} });
+has(w[0], "尚未填零件名稱", "warning no name");
+has(w.join("\n"), "未填明確預算", "warning no budget");
+has(w.join("\n"), "每週同類型", "warning weekly limit");
+const wSell = buildWarnings({ mode: "sell", items: [{ name: "I5-9500", price: "1300", photos: ["https://i.meee.com.tw/a.jpg"] }], common: {} });
+eq(wSell.length, 1, "sell complete only weekly reminder");
+const fbEmpty = generatePost({ mode: "buy", items: [], common: { region: "台南永康", methods: ["面交", "7-11賣貨便"], contactFb: "私訊" } }, "facebook");
+eq(fbEmpty.title, "【徵】（未填零件名稱）", "fb empty title");
+has(fbEmpty.body, "零件：（未填零件名稱）", "fb empty body");
+console.log(`PASS ui alignment, total ${n} assertions`);

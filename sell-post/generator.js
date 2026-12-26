@@ -104,6 +104,7 @@ export function generatePost(payload, platform = "ptt") {
       if (item.note?.trim()) lines.push(`備註：${item.note.trim()}`);
       return lines.join("\n");
     });
+    if (!blocks.length) blocks.push("零件：（未填零件名稱）");
     const footer = [];
     if (methodsText(methods)) footer.push(`交易方式：${methodsText(methods)}`);
     if (common.region?.trim()) footer.push(`交易地區：${common.region.trim()}`);
@@ -192,4 +193,31 @@ export function duplicateDraft(drafts, id, now = Date.now()) {
 }
 export function deleteDraft(drafts, id) {
   return (drafts ?? []).filter(d => d.id !== id);
+}
+
+// --- 檢查提醒（對齊空間版黃框） ---
+export function buildWarnings(payload) {
+  const mode = payload?.mode === "buy" ? "buy" : "sell";
+  const items = Array.isArray(payload?.items) ? payload.items : [];
+  const warnings = [];
+  const named = items.filter(i => String(i?.name ?? "").trim());
+  if (!named.length) warnings.push("尚未填零件名稱 / 型號。");
+  items.forEach((item, i) => {
+    const hasName = String(item?.name ?? "").trim();
+    const hasPrice = String(item?.price ?? "").trim();
+    if (hasName && !hasPrice) {
+      warnings.push(mode === "buy"
+        ? `「第 ${i + 1} 項」未填明確預算，PTT 徵文須給明確預算範圍、不可招標報價。`
+        : `「第 ${i + 1} 項」未填欲售價格，PTT 賣文須標明售價。`);
+    }
+    if (!hasName && hasPrice) warnings.push(`「第 ${i + 1} 項」未填零件名稱 / 型號。`);
+    if (mode === "sell" && hasName && !photoUrls(item).length && !String(item?.link ?? "").trim()) {
+      warnings.push(`「第 ${i + 1} 項」未附實物照片，PTT 硬交版賣文須附實物照片連結。`);
+    }
+  });
+  if (mode === "buy" && !named.length) {
+    warnings.push("「第 1 項」未填明確預算，PTT 徵文須給明確預算範圍、不可招標報價。");
+  }
+  warnings.push(`提醒：PTT 硬交版每週同類型（賣 / 徵）文章僅限一篇。`);
+  return warnings;
 }
