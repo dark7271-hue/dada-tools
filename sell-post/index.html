@@ -34,7 +34,21 @@
     <button class="ghost" id="dupDraft">複製</button>
     <button class="ghost" id="delDraft">刪除</button>
   </p>
-  <p class="hint">草稿與預設值只存在這台裝置的瀏覽器，不會上傳。</p>
+  <p class="hint">草稿與預設值先存在這台裝置的瀏覽器；開啟下方雲端同步後，才會同步到你的私人試算表。</p>
+</div>
+<div class="card">
+  <label><input type="checkbox" id="syncEnabled" style="width:auto"> 啟用雲端同步（私人試算表）</label>
+  <label>後端 URL（Apps Script Web App /exec）</label>
+  <input id="syncUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+  <label>登入碼</label>
+  <input id="syncCode" type="password" placeholder="與後端 ACCESS_CODE 相同" autocomplete="current-password">
+  <p>
+    <button id="saveSyncConfig">儲存同步設定</button>
+    <button class="ghost" id="syncNow">立即同步</button>
+    <button class="ghost" id="testSync">測試連線</button>
+  </p>
+  <p class="hint" id="syncStatus">同步未啟用：只存本機。</p>
+  <p class="hint">後端 URL 與登入碼只存在這台裝置的瀏覽器。同步會上傳草稿（含聯絡方式與照片連結）與共通欄位到你的私人試算表；離線或同步失敗時本機資料保留，下次同步自動補上。</p>
 </div>
 <div class="card">
   <div class="row">
@@ -59,6 +73,7 @@
 </div>
 <script type="module">
 import { generatePost, normalizeDefaults, applyDefaults, upsertDraft, duplicateDraft, deleteDraft } from "./generator.js";
+import { loadSyncConfig, saveSyncConfig, validateBackendUrl, createSyncClient, syncNow, addTombstone, TOMBSTONES_KEY, DEFAULTS_UPDATED_KEY } from "./sync.js";
 const $ = id => document.getElementById(id);
 const DRAFTS_KEY = "sell-post-drafts", DEFAULTS_KEY = "sell-post-defaults", LEGACY_KEY = "sell-post-draft";
 let platform = "ptt", currentId = null;
@@ -68,6 +83,55 @@ let drafts = load(DRAFTS_KEY, []);
 const legacy = load(LEGACY_KEY, null);
 if (legacy && !drafts.length) { drafts = [{ id: Date.now(), name: "舊草稿", mode: legacy.mode, payload: legacy, updatedAt: new Date().toISOString() }]; saveDrafts(); }
 function saveDrafts(){ localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts)); refreshDraftList(); }
+// --- 雲端同步（staging）：本機先存，同步失敗只顯示狀態、不清本機 ---
+let syncConfig = loadSyncConfig(localStorage);
+let tombstones = load(TOMBSTONES_KEY, []);
+function setSyncStatus(msg){ $("syncStatus").textContent = msg; }
+function syncClient(){
+  const check = validateBackendUrl(syncConfig.url);
+  if (!check.ok) throw new Error(check.error);
+  return createSyncClient({ config: syncConfig });
+}
+async function pushDraftQuiet(draft){
+  if (!syncConfig.enabled) return;
+  try { await syncClient().saveDraft(draft); setSyncStatus(`已同步草稿「${draft.name}」（${new Date().toLocaleTimeString()}）`); }
+  catch (err) { setSyncStatus(`同步失敗，本機已保留，按「立即同步」重試：${err.message}`); }
+}
+async function pushDeleteQuiet(id){
+  if (!syncConfig.enabled) return;
+  try { await syncClient().deleteDraft(id); setSyncStatus(`已同步刪除（${new Date().toLocaleTimeString()}）`); }
+  catch (err) { setSyncStatus(`刪除同步失敗，本機已刪除，按「立即同步」重試：${err.message}`); }
+}
+async function runSync(){
+  if (!syncConfig.enabled) { setSyncStatus("同步未啟用：只存本機。"); return; }
+  setSyncStatus("同步中…");
+  try {
+    const localCommon = load(DEFAULTS_KEY, null);
+    const result = await syncNow({
+      client: syncClient(),
+      localDrafts: drafts,
+      tombstones,
+      localCommon,
+      localCommonUpdatedAt: localStorage.getItem(DEFAULTS_UPDATED_KEY) ?? "",
+    });
+    drafts = result.drafts; tombstones = result.tombstones;
+    localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(tombstones));
+    saveDrafts();
+    if (result.settings) {
+      localStorage.setItem(DEFAULTS_KEY, JSON.stringify(normalizeDefaults(result.settings.common)));
+      localStorage.setItem(DEFAULTS_UPDATED_KEY, result.settings.updatedAt ?? "");
+    }
+    setSyncStatus(`同步完成：共 ${drafts.length} 份草稿，推送 ${result.pushed}、刪除 ${result.deleted}（${new Date().toLocaleTimeString()}）`);
+  } catch (err) {
+    setSyncStatus(`同步失敗，本機資料完整保留：${err.message}`);
+  }
+}
+function fillSyncForm(){
+  $("syncEnabled").checked = syncConfig.enabled;
+  $("syncUrl").value = syncConfig.url;
+  $("syncCode").value = syncConfig.code;
+  setSyncStatus(syncConfig.enabled ? "同步已啟用。" : "同步未啟用：只存本機。");
+}
 function refreshDraftList(){
   const sel = $("draftList"); sel.innerHTML = '<option value="">（新草稿）</option>';
   drafts.forEach(d => { const o = document.createElement("option"); o.value = d.id; o.textContent = d.name || "未命名草稿"; sel.appendChild(o); });
@@ -149,19 +213,48 @@ $("saveDraft").onclick = () => {
   const name = $("draftName").value.trim() || p.items.find(i => i.name)?.name || "未命名草稿";
   const draft = { id: currentId ?? Date.now(), name, mode: p.mode, payload: p, updatedAt: new Date().toISOString() };
   drafts = upsertDraft(drafts, draft); currentId = draft.id; $("draftName").value = name; saveDrafts();
+  pushDraftQuiet(draft);
 };
 $("newDraft").onclick = () => { currentId = null; $("draftName").value = ""; fill(applyDefaults({mode:"sell",items:[{}],common:{}}, load(DEFAULTS_KEY, {}))); refreshDraftList(); };
-$("dupDraft").onclick = () => { if (currentId == null) return; drafts = duplicateDraft(drafts, currentId); saveDrafts(); };
-$("delDraft").onclick = () => { if (currentId == null) return; drafts = deleteDraft(drafts, currentId); currentId = null; $("draftName").value = ""; saveDrafts(); };
+$("dupDraft").onclick = () => { if (currentId == null) return; drafts = duplicateDraft(drafts, currentId); saveDrafts(); pushDraftQuiet(drafts[drafts.length - 1]); };
+$("delDraft").onclick = () => { if (currentId == null) return; const removedId = currentId; drafts = deleteDraft(drafts, currentId); currentId = null; $("draftName").value = ""; tombstones = addTombstone(tombstones, removedId); localStorage.setItem(TOMBSTONES_KEY, JSON.stringify(tombstones)); saveDrafts(); pushDeleteQuiet(removedId); };
 $("draftList").onchange = () => {
   const d = drafts.find(x => String(x.id) === $("draftList").value);
   if (!d) { currentId = null; return; }
   currentId = d.id; $("draftName").value = d.name ?? ""; fill(d.payload);
 };
-$("saveDefaults").onclick = () => localStorage.setItem(DEFAULTS_KEY, JSON.stringify(normalizeDefaults(payload().common)));
+$("saveDefaults").onclick = async () => {
+  const common = normalizeDefaults(payload().common);
+  const updatedAt = new Date().toISOString();
+  localStorage.setItem(DEFAULTS_KEY, JSON.stringify(common));
+  localStorage.setItem(DEFAULTS_UPDATED_KEY, updatedAt);
+  if (!syncConfig.enabled) return;
+  try { await syncClient().saveSettings({ common, common_updated_at: updatedAt }); setSyncStatus(`已同步共通欄位（${new Date().toLocaleTimeString()}）`); }
+  catch (err) { setSyncStatus(`共通欄位同步失敗，本機已保留，按「立即同步」重試：${err.message}`); }
+};
+$("saveSyncConfig").onclick = () => {
+  syncConfig = saveSyncConfig(localStorage, { enabled: $("syncEnabled").checked, url: $("syncUrl").value, code: $("syncCode").value });
+  if (syncConfig.enabled) {
+    const check = validateBackendUrl(syncConfig.url);
+    if (!check.ok) { setSyncStatus(`設定已存本機，但${check.error}`); return; }
+    if (!syncConfig.code) { setSyncStatus("設定已存本機，但尚未填登入碼"); return; }
+    runSync();
+  } else setSyncStatus("同步未啟用：只存本機。");
+};
+$("syncNow").onclick = () => {
+  syncConfig = saveSyncConfig(localStorage, { enabled: $("syncEnabled").checked, url: $("syncUrl").value, code: $("syncCode").value });
+  runSync();
+};
+$("testSync").onclick = async () => {
+  syncConfig = saveSyncConfig(localStorage, { enabled: $("syncEnabled").checked, url: $("syncUrl").value, code: $("syncCode").value });
+  try { const r = await syncClient().ping(); setSyncStatus(`連線成功，後端版本 ${r.version ?? "（未標示）"}`); }
+  catch (err) { setSyncStatus(`連線失敗：${err.message}`); }
+};
 // init: apply remembered defaults like the Space version
 fill(applyDefaults({mode:"sell",items:[{}],common:{}}, load(DEFAULTS_KEY, {})));
 refreshDraftList();
+fillSyncForm();
+if (syncConfig.enabled) runSync();
 </script>
 </body>
 </html>

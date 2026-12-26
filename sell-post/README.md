@@ -26,3 +26,9 @@ node test.mjs
 1. 先讀 repo 根目錄 README.md、ARCHITECTURE.md、AGENTS.md
 2. 本地修改、跑 `node test.mjs`、產出 diff
 3. 使用者核准後才 commit/push，推送後讀回 SHA-256 驗證
+
+## 雲端同步
+私人試算表同步：`sync.js`（合併邏輯）+ `backend/Code.gs`（Apps Script 後端，已部署）。
+後端 URL 已預填，使用者在同步設定填登入碼並啟用即可跨裝置同步；登入碼不寫入程式。
+本機 localStorage 保留、同步失敗不遺失。部署步驟見 `backend/DEPLOY.md`。
+測試：`node test.mjs && node mock-test.mjs`
