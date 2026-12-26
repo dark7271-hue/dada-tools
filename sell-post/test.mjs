@@ -127,20 +127,16 @@ eq(fbEmpty.title, "【徵】（未填零件名稱）", "fb empty title");
 has(fbEmpty.body, "零件：（未填零件名稱）", "fb empty body");
 console.log(`PASS ui alignment, total ${n} assertions`);
 
-// --- photos.js: meee 上傳純邏輯 ---
-import { MEEE_WARNING, validatePhotoFile, reencodeType, targetSize, meeePageUrl, normalizePhotos, movePhoto, removePhoto } from "./photos.js";
-has(MEEE_WARNING, "不會公開在 meee 貼文牆，但任何人有連結都能看", "warning public link");
-has(MEEE_WARNING, "自動移除照片的定位等 EXIF", "warning exif");
-has(MEEE_WARNING, "沒有地址、電話、證件等個資", "warning pii");
-has(MEEE_WARNING, "meee 上的圖片不會因此刪除", "warning remove not delete");
+// --- photos.js: 貼直連 + 本機預覽（不上傳）純邏輯 ---
+import { PHOTO_WARNING, validatePhotoFile, meeePageUrl, normalizePhotos, movePhoto, removePhoto } from "./photos.js";
+has(PHOTO_WARNING, "本工具不直接上傳照片", "warning no upload");
+has(PHOTO_WARNING, "貼到下方", "warning paste direct link");
+has(PHOTO_WARNING, "任何人有連結都能看", "warning public link");
+has(PHOTO_WARNING, "只供預覽、不會上傳", "warning local preview only");
+has(PHOTO_WARNING, "不會移除 EXIF", "warning exif not stripped");
 eq(validatePhotoFile({ type: "image/jpeg", size: 100 }).ok, true, "jpeg ok");
 eq(validatePhotoFile({ type: "image/svg+xml", size: 100 }).ok, false, "svg rejected");
-eq(validatePhotoFile({ type: "image/png", size: 41 * 1024 * 1024 }).ok, false, "over 40mb rejected");
-eq(reencodeType("image/png"), "image/png", "png kept");
-eq(reencodeType("image/heic"), "image/jpeg", "heic to jpeg");
-eq(targetSize(4000, 3000).width, 1920, "downscale width");
-eq(targetSize(4000, 3000).height, 1440, "downscale height");
-eq(targetSize(800, 600).width, 800, "small untouched");
+eq(validatePhotoFile({ type: "image/png", size: 100 * 1024 * 1024 }).ok, true, "preview no size cap");
 eq(meeePageUrl("https://i.meee.com.tw/AbC123.jpg"), "https://meee.com.tw/AbC123", "page url derived");
 eq(meeePageUrl("https://example.com/a.jpg"), "", "non-meee no page url");
 eq(normalizePhotos(["https://i.meee.com.tw/X1.png", { directUrl: "https://i.meee.com.tw/Y2.jpg", pageUrl: "https://meee.com.tw/Y2" }, ""])[0].pageUrl, "https://meee.com.tw/X1", "normalize string photo");
@@ -151,3 +147,61 @@ eq(movePhoto(plist, 0, -1).map(p => p.directUrl).join(""), "abc", "move up at to
 eq(removePhoto(plist, 1).map(p => p.directUrl).join(""), "ac", "remove photo");
 eq(plist.length, 3, "photo helpers do not mutate");
 console.log(`PASS photos, total ${n} assertions`);
+
+// --- backup.js: JSON 匯出 / 匯入（合併・覆蓋） ---
+import { buildExport, parseImport, applyImport, EXPORT_FORMAT } from "./backup.js";
+const bkDraft = (id, updatedAt, name) => ({ id, name, mode: "sell", updatedAt,
+  payload: { mode: "sell", items: [{ name: "零件", price: "100", photos: [{ directUrl: "https://i.meee.com.tw/A1.jpg", pageUrl: "", name: "" }] }], common: { region: "台南" } } });
+const exported = buildExport({ drafts: [bkDraft(1, "2026-12-26T10:00:00Z", "草稿一")],
+  common: { region: "台南永康", methods: ["面交"], contactPtt: "站內信", extra: "x" } }, "2026-12-26T12:00:00.000Z");
+eq(exported.format, EXPORT_FORMAT, "export format");
+eq(exported.drafts.length, 1, "export drafts");
+eq(exported.drafts[0].payload.items[0].photos[0].directUrl, "https://i.meee.com.tw/A1.jpg", "export photo link kept");
+eq(exported.common.region, "台南永康", "export common");
+assert.ok(!("extra" in exported.common)); n++;
+const parsed = parseImport(JSON.stringify(exported));
+eq(parsed.drafts[0].name, "草稿一", "import roundtrip draft");
+eq(parsed.common.contactPtt, "站內信", "import roundtrip common");
+assert.throws(() => parseImport("not json"), /不是有效的 JSON/); n++;
+assert.throws(() => parseImport('{"foo":1}'), /找不到草稿清單/); n++;
+assert.throws(() => parseImport('{"format":"other","drafts":[]}'), /格式不符/); n++;
+eq(parseImport('[{"id":7,"name":"裸陣列","payload":{"items":[]}}]').drafts[0].id, 7, "bare array tolerated");
+// 合併：同 id 較新更新、較舊略過、新 id 加入、本機獨有保留、共通欄位補空白
+const merged = applyImport(
+  { drafts: [bkDraft(1, "2026-12-26T10:00:00Z", "本機舊"), bkDraft(2, "2026-12-26T10:00:00Z", "本機獨有"), bkDraft(3, "2026-12-26T12:00:00Z", "本機新")],
+    common: { region: "高雄", methods: [], contactPtt: "", contactFb: "私訊", negotiable: "", other: "" } },
+  parseImport(JSON.stringify(buildExport({ drafts: [bkDraft(1, "2026-12-26T11:00:00Z", "匯入新"), bkDraft(3, "2026-12-26T11:00:00Z", "匯入舊"), bkDraft(4, "2026-12-26T11:00:00Z", "匯入獨有")],
+    common: { region: "台南", methods: ["郵寄"], contactPtt: "站內信", contactFb: "別的" } }))),
+  "merge");
+eq(merged.drafts.length, 4, "merge union");
+eq(merged.added, 1, "merge added"); eq(merged.updated, 1, "merge updated"); eq(merged.skipped, 1, "merge skipped older");
+eq(merged.drafts.find(d => d.id === 1).name, "匯入新", "merge newer wins");
+eq(merged.drafts.find(d => d.id === 3).name, "本機新", "merge older skipped");
+eq(merged.common.region, "高雄", "merge common local wins");
+eq(merged.common.methods.join(","), "郵寄", "merge common fills empty methods");
+eq(merged.common.contactPtt, "站內信", "merge common fills empty contact");
+eq(merged.common.contactFb, "私訊", "merge common keeps local contact");
+// 覆蓋：整批換掉
+const overwritten = applyImport(
+  { drafts: [bkDraft(9, "2026-12-26T10:00:00Z", "本機")], common: { region: "高雄" } },
+  parsed, "overwrite");
+eq(overwritten.drafts.length, 1, "overwrite drafts replaced");
+eq(overwritten.drafts[0].id, 1, "overwrite imported only");
+eq(overwritten.common.region, "台南永康", "overwrite common replaced");
+// 匯入檔內重複 id 去重、不改輸入
+const dup = applyImport({ drafts: [], common: {} },
+  { drafts: [bkDraft(5, "2026-12-26T10:00:00Z", "甲"), bkDraft(5, "2026-12-26T10:00:00Z", "乙")], common: null }, "overwrite");
+eq(new Set(dup.drafts.map(d => d.id)).size, 2, "duplicate ids deduped");
+console.log(`PASS backup, total ${n} assertions`);
+
+// --- index.html 靜態檢查：無試算表同步 UI / sync.js 依賴 / 後端上傳 ---
+import { readFileSync, existsSync } from "node:fs";
+const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+for (const banned of ["sync.js", "syncEnabled", "syncUrl", "syncCode", "雲端同步", "uploadOnePhoto", "reencodePhoto", "script.google.com"]) {
+  assert.ok(!html.includes(banned), `index.html must not contain ${banned}`); n++;
+}
+for (const needed of ["exportJson", "importJson", "importFile", "backup.js", "本機預覽（不上傳）", "貼上照片直連"]) {
+  assert.ok(html.includes(needed), `index.html must contain ${needed}`); n++;
+}
+assert.ok(!existsSync(new URL("./sync.js", import.meta.url)), "sync.js removed"); n++;
+console.log(`PASS static checks, total ${n} assertions`);
