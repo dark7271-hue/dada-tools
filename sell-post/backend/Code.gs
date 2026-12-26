@@ -1,5 +1,5 @@
 /**
- * 買賣文草稿資料庫 — Apps Script 後端（staging，未部署）
+ * 買賣文草稿資料庫 — Apps Script 後端（已部署；改版後需「管理部署作業 → 編輯 → 新版本」更新，/exec 網址不變）
  *
  * 資料表（私人試算表「買賣文草稿資料庫」）：
  *   drafts   分頁：id | name | updated_at | data_json
@@ -28,16 +28,29 @@
  *   {action:"getSettings"}                   -> {ok, version, settings:{common, common_updated_at}}
  *   {action:"saveSettings", settings:{common:{...}, common_updated_at:"ISO"}}
  *                                            -> {ok, version}
+ *   {action:"uploadPhoto", content_type, data_base64, file_name?}
+ *                                            -> {ok, version, directUrl, pageUrl, shortUrl}
+ *      照片轉發 meee 圖床：meee /api/* 對外部 Origin 回 403 且無 CORS 標頭，
+ *      瀏覽器無法直連，故經本後端（已驗登入碼）轉發：
+ *      POST meee.com.tw/api/post_s3 {content_type} 取預簽名 URL+key
+ *      -> PUT 圖片至 R2 預簽名 URL -> POST /api/post_upload
+ *         {file_name:key, public:false, is_nsfw:false, hashtags:[], short_url}
+ *      public:false = 不公開至 meee 貼文牆，但有連結者皆可看。
+ *      前端上傳前已 canvas 重編碼移除 EXIF；本後端不保存照片、不回傳預簽名 URL。
  * 失敗一律 {ok:false, version, error:"..."}（HTTP 狀態 Apps Script 無法自訂）。
  */
 
-var VERSION = "sell-post-sheets-v1";
+var VERSION = "sell-post-sheets-v2";
 var DRAFTS_SHEET = "drafts";
 var SETTINGS_SHEET = "settings";
 var DRAFTS_HEADER = ["id", "name", "updated_at", "data_json"];
 var SETTINGS_HEADER = ["key", "value"];
 var MAX_DATA_JSON_CHARS = 45000; // Sheets 單格上限 50000 字元，留安全邊際
 var MAX_NAME_CHARS = 200;
+var MAX_PHOTO_BASE64_CHARS = 12000000; // 約 9 MB 解碼後；前端重編碼上限 8 MB
+var PHOTO_CONTENT_TYPES = {
+  "image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true,
+};
 
 function doGet(e) {
   var params = (e && e.parameter) || {};
@@ -81,6 +94,8 @@ function handleRequest(req) {
         return jsonResponse({ ok: true, version: VERSION, settings: getSettings() });
       case "saveSettings":
         return jsonResponse(withLock(function () { return saveSettings(req.settings); }));
+      case "uploadPhoto":
+        return jsonResponse(uploadPhoto(req));
       default:
         return jsonResponse({ ok: false, version: VERSION, error: "unknown_action" });
     }
@@ -264,4 +279,78 @@ function toIso(value) {
   if (value instanceof Date) return value.toISOString();
   var d = new Date(value);
   return isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
+// --- 照片上傳 meee（轉發） ---------------------------------------------------
+
+function uploadPhoto(req) {
+  var contentType = String((req && req.content_type) || "").toLowerCase();
+  if (!PHOTO_CONTENT_TYPES[contentType]) throw new Error("unsupported_content_type");
+  var base64 = String((req && req.data_base64) || "");
+  if (!base64) throw new Error("photo_data_required");
+  if (base64.length > MAX_PHOTO_BASE64_CHARS) throw new Error("photo_too_large");
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(base64);
+  } catch (err) {
+    throw new Error("invalid_base64");
+  }
+  if (!bytes || !bytes.length) throw new Error("photo_data_required");
+
+  var headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
+    Referer: "https://meee.com.tw/",
+  };
+  // 1) 取預簽名上傳 URL 與 key（免登入；外部 Origin 會被擋，伺服器端無 Origin 可通）
+  var s3 = meeeJson("https://meee.com.tw/api/post_s3", headers, { content_type: contentType });
+  var putUrl = s3 && s3.url;
+  var key = s3 && s3.key;
+  if (!putUrl || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(String(key || ""))) {
+    throw new Error("meee_upload_failed");
+  }
+  // 2) PUT 圖片本體到 R2 預簽名 URL
+  var put = UrlFetchApp.fetch(putUrl, {
+    method: "put",
+    contentType: contentType,
+    payload: Utilities.newBlob(bytes, contentType),
+    headers: headers,
+    muteHttpExceptions: true,
+  });
+  if (put.getResponseCode() < 200 || put.getResponseCode() >= 300) {
+    throw new Error("meee_upload_failed");
+  }
+  // 3) 登記貼文（public:false 不上貼文牆）；失敗時直連可能已存在，仍回報失敗讓前端重試/人工確認
+  var shortUrl = String(key).split("/").pop().split(".")[0];
+  var posted = meeeJson("https://meee.com.tw/api/post_upload", headers, {
+    file_name: key,
+    public: false,
+    is_nsfw: false,
+    hashtags: [],
+    short_url: shortUrl,
+  });
+  if (!posted || posted.status_code !== 200) throw new Error("meee_upload_failed");
+  return {
+    ok: true,
+    version: VERSION,
+    directUrl: "https://i.meee.com.tw/" + key,
+    pageUrl: "https://meee.com.tw/" + shortUrl,
+    shortUrl: shortUrl,
+  };
+}
+
+function meeeJson(url, headers, payload) {
+  var res = UrlFetchApp.fetch(url, {
+    method: "post",
+    contentType: "application/json",
+    payload: JSON.stringify(payload),
+    headers: headers,
+    muteHttpExceptions: true,
+  });
+  var code = res.getResponseCode();
+  if (code < 200 || code >= 300) throw new Error("meee_upload_failed");
+  try {
+    return JSON.parse(res.getContentText() || "{}");
+  } catch (err) {
+    throw new Error("meee_upload_failed");
+  }
 }

@@ -53,7 +53,29 @@ function makeBackend(properties = {}) {
     getSheetByName: (name) => sheets.get(name) ?? null,
     insertSheet: (name) => { const s = makeSheet(); sheets.set(name, s); return s; },
   };
+  const meeeCalls = [];
   const sandbox = {
+    Utilities: {
+      base64Decode: (b64) => [...Buffer.from(b64, "base64")],
+      newBlob: (bytes, contentType) => ({ bytes, contentType }),
+    },
+    UrlFetchApp: {
+      fetch(url, opts = {}) {
+        meeeCalls.push({ url, opts });
+        const reply = (code, text) => ({
+          getResponseCode: () => code,
+          getContentText: () => text,
+        });
+        if (url === "https://meee.com.tw/api/post_s3") {
+          return reply(200, JSON.stringify({ url: "https://r2.example/presigned?sig=SECRET", key: "AbC123.jpg" }));
+        }
+        if (url.startsWith("https://r2.example/")) return reply(200, "");
+        if (url === "https://meee.com.tw/api/post_upload") {
+          return reply(200, JSON.stringify({ status_code: 200, status: "Success", data: null }));
+        }
+        return reply(404, "{}");
+      },
+    },
     SpreadsheetApp: {
       getActiveSpreadsheet: () => spreadsheet,
       openById: () => spreadsheet,
@@ -80,7 +102,7 @@ function makeBackend(properties = {}) {
   const post = (body) =>
     JSON.parse(sandbox.doPost({ postData: { contents: JSON.stringify(body) } }).text);
   const get = (parameter) => JSON.parse(sandbox.doGet({ parameter }).text);
-  return { post, get, sheets, lockState };
+  return { post, get, sheets, lockState, meeeCalls };
 }
 
 const MOCK = "mock-only";
@@ -249,3 +271,48 @@ const d = (id, updatedAt, name = "") => ({ id, name, updatedAt, payload: { items
 }
 
 console.log(`PASS mock-test ${n} assertions`);
+
+
+// uploadPhoto：後端轉發 meee（post_s3 -> PUT R2 -> post_upload public:false），不洩預簽名 URL
+{
+  const b3 = makeBackend({ ACCESS_CODE: MOCK });
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+  eq(b3.post({ action: "uploadPhoto", code: "wrong", content_type: "image/png", data_base64: pngB64 }).error,
+    "unauthorized", "uploadPhoto requires code");
+  eq(b3.post({ action: "uploadPhoto", code: MOCK, content_type: "image/svg+xml", data_base64: pngB64 }).error,
+    "unsupported_content_type", "uploadPhoto rejects svg");
+  eq(b3.post({ action: "uploadPhoto", code: MOCK, content_type: "image/png", data_base64: "" }).error,
+    "photo_data_required", "uploadPhoto requires data");
+  eq(b3.post({ action: "uploadPhoto", code: MOCK, content_type: "image/png", data_base64: "x".repeat(12000001) }).error,
+    "photo_too_large", "uploadPhoto size cap");
+  const up = b3.post({ action: "uploadPhoto", code: MOCK, content_type: "image/jpeg", data_base64: pngB64, file_name: "a.jpg" });
+  eq(up.ok, true, "uploadPhoto ok");
+  eq(up.directUrl, "https://i.meee.com.tw/AbC123.jpg", "uploadPhoto direct url");
+  eq(up.pageUrl, "https://meee.com.tw/AbC123", "uploadPhoto page url");
+  ok(!JSON.stringify(up).includes("presigned"), "presigned url not leaked");
+  eq(b3.meeeCalls.length, 3, "meee three steps");
+  eq(JSON.parse(b3.meeeCalls[0].opts.payload).content_type, "image/jpeg", "post_s3 content_type");
+  eq(b3.meeeCalls[1].opts.method, "put", "R2 PUT");
+  const posted = JSON.parse(b3.meeeCalls[2].opts.payload);
+  eq(posted.public, false, "not public to wall");
+  eq(posted.is_nsfw, false, "not nsfw");
+  eq(posted.file_name, "AbC123.jpg", "post_upload file_name");
+  eq(posted.short_url, "AbC123", "post_upload short_url");
+
+  // 前端 client uploadPhoto 形狀 + unknown_action 提示後端未更新
+  let capturedUp;
+  const clientUp = createSyncClient({
+    config: { url: "https://script.google.com/macros/s/X/exec", code: MOCK },
+    fetchFn: async (url, opts) => { capturedUp = JSON.parse(opts.body); return { json: async () => ({ ok: true, directUrl: "https://i.meee.com.tw/AbC123.jpg", pageUrl: "https://meee.com.tw/AbC123" }) }; },
+  });
+  const rUp = await clientUp.uploadPhoto({ contentType: "image/jpeg", dataBase64: pngB64, fileName: "a.jpg" });
+  eq(rUp.directUrl, "https://i.meee.com.tw/AbC123.jpg", "client uploadPhoto result");
+  eq(capturedUp.action, "uploadPhoto", "client uploadPhoto action");
+  eq(capturedUp.content_type, "image/jpeg", "client uploadPhoto content_type");
+  const oldBackend = createSyncClient({
+    config: { url: "https://script.google.com/macros/s/X/exec", code: MOCK },
+    fetchFn: async () => ({ json: async () => ({ ok: false, error: "unknown_action" }) }),
+  });
+  await assert.rejects(() => oldBackend.uploadPhoto({ contentType: "image/jpeg", dataBase64: pngB64 }), /後端尚未更新/); n++;
+}
+console.log(`PASS mock-test total ${n} assertions (incl. uploadPhoto)`);

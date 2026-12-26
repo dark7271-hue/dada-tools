@@ -130,9 +130,9 @@ export function createSyncClient({ config, fetchFn = fetch, timeoutMs = 20000 })
   if (!check.ok) throw new Error(check.error);
   if (!config?.code) throw new Error("尚未填登入碼");
 
-  async function call(action, payload = {}) {
+  async function call(action, payload = {}, callTimeoutMs = timeoutMs) {
     const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), callTimeoutMs) : null;
     let response;
     try {
       response = await fetchFn(check.url, {
@@ -155,7 +155,9 @@ export function createSyncClient({ config, fetchFn = fetch, timeoutMs = 20000 })
     }
     if (!data?.ok) {
       throw new Error(
-        data?.error === "unauthorized" ? "登入碼不正確" : `後端錯誤：${data?.error || "unknown"}`
+        data?.error === "unauthorized" ? "登入碼不正確"
+        : data?.error === "unknown_action" ? "後端尚未更新（缺少 uploadPhoto），請依 backend/DEPLOY.md 更新部署後再上傳"
+        : `後端錯誤：${data?.error || "unknown"}`
       );
     }
     return data;
@@ -168,6 +170,9 @@ export function createSyncClient({ config, fetchFn = fetch, timeoutMs = 20000 })
     deleteDraft: (id) => call("deleteDraft", { id }),
     getSettings: async () => (await call("getSettings")).settings ?? {},
     saveSettings: (settings) => call("saveSettings", { settings }),
+    // 照片上傳 meee：瀏覽器被 meee Origin/CORS 擋，改經私人後端轉發（public:false 不上貼文牆）。
+    uploadPhoto: ({ contentType, dataBase64, fileName = "" }) =>
+      call("uploadPhoto", { content_type: contentType, data_base64: dataBase64, file_name: fileName }, 120000),
   };
 }
 

@@ -126,3 +126,28 @@ const fbEmpty = generatePost({ mode: "buy", items: [], common: { region: "台南
 eq(fbEmpty.title, "【徵】（未填零件名稱）", "fb empty title");
 has(fbEmpty.body, "零件：（未填零件名稱）", "fb empty body");
 console.log(`PASS ui alignment, total ${n} assertions`);
+
+// --- photos.js: meee 上傳純邏輯 ---
+import { MEEE_WARNING, validatePhotoFile, reencodeType, targetSize, meeePageUrl, normalizePhotos, movePhoto, removePhoto } from "./photos.js";
+has(MEEE_WARNING, "不會公開在 meee 貼文牆，但任何人有連結都能看", "warning public link");
+has(MEEE_WARNING, "自動移除照片的定位等 EXIF", "warning exif");
+has(MEEE_WARNING, "沒有地址、電話、證件等個資", "warning pii");
+has(MEEE_WARNING, "meee 上的圖片不會因此刪除", "warning remove not delete");
+eq(validatePhotoFile({ type: "image/jpeg", size: 100 }).ok, true, "jpeg ok");
+eq(validatePhotoFile({ type: "image/svg+xml", size: 100 }).ok, false, "svg rejected");
+eq(validatePhotoFile({ type: "image/png", size: 41 * 1024 * 1024 }).ok, false, "over 40mb rejected");
+eq(reencodeType("image/png"), "image/png", "png kept");
+eq(reencodeType("image/heic"), "image/jpeg", "heic to jpeg");
+eq(targetSize(4000, 3000).width, 1920, "downscale width");
+eq(targetSize(4000, 3000).height, 1440, "downscale height");
+eq(targetSize(800, 600).width, 800, "small untouched");
+eq(meeePageUrl("https://i.meee.com.tw/AbC123.jpg"), "https://meee.com.tw/AbC123", "page url derived");
+eq(meeePageUrl("https://example.com/a.jpg"), "", "non-meee no page url");
+eq(normalizePhotos(["https://i.meee.com.tw/X1.png", { directUrl: "https://i.meee.com.tw/Y2.jpg", pageUrl: "https://meee.com.tw/Y2" }, ""])[0].pageUrl, "https://meee.com.tw/X1", "normalize string photo");
+let plist = [{ directUrl: "a" }, { directUrl: "b" }, { directUrl: "c" }];
+eq(movePhoto(plist, 0, 1).map(p => p.directUrl).join(""), "bac", "move down");
+eq(movePhoto(plist, 2, -1).map(p => p.directUrl).join(""), "acb", "move up");
+eq(movePhoto(plist, 0, -1).map(p => p.directUrl).join(""), "abc", "move up at top noop");
+eq(removePhoto(plist, 1).map(p => p.directUrl).join(""), "ac", "remove photo");
+eq(plist.length, 3, "photo helpers do not mutate");
+console.log(`PASS photos, total ${n} assertions`);

@@ -47,6 +47,21 @@
   .draft .ops{display:flex;gap:8px}
   .photos-preview{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
   .photos-preview img{width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid var(--border)}
+  .photo-warn{background:#fff8e6;border:1px solid #f0d48a;border-radius:8px;padding:10px 12px;font-size:13px;color:#7a5a12;margin-top:8px;line-height:1.6}
+  .dropzone{border:2px dashed var(--border);border-radius:10px;padding:18px 12px;text-align:center;color:var(--muted);cursor:pointer;margin-top:8px;background:#fff}
+  .dropzone.drag{border-color:var(--accent);color:var(--accent)}
+  .photo-list{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+  .photo-row{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:8px;padding:8px;background:#fff}
+  .photo-row img{width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid var(--border);flex:none}
+  .photo-main{flex:1;min-width:0}
+  .photo-url{font-size:13px;word-break:break-all}
+  .photo-status{font-size:13px;color:var(--muted);margin-top:2px;word-break:break-all}
+  .photo-status.err{color:#b3261e}
+  .photo-ops{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+  .photo-ops button,.photo-ops a{font-size:13px;padding:5px 10px;border:1px solid var(--border);border-radius:6px;background:#fffaf3;color:var(--ink);text-decoration:none;cursor:pointer}
+  .photo-ops button:disabled{opacity:.45;cursor:default}
+  .manual-photo{display:flex;gap:8px;margin-top:8px}
+  .manual-photo input{flex:1}
 </style>
 </head>
 <body>
@@ -140,6 +155,7 @@
 </div>
 <script type="module">
 import { generatePost, buildWarnings, normalizeDefaults, applyDefaults, upsertDraft, duplicateDraft, deleteDraft } from "./generator.js";
+import { MEEE_WARNING, validatePhotoFile, normalizePhotos, movePhoto, removePhoto, reencodePhoto, blobToBase64 } from "./photos.js";
 import { loadSyncConfig, saveSyncConfig, validateBackendUrl, createSyncClient, syncNow, addTombstone, TOMBSTONES_KEY, DEFAULTS_UPDATED_KEY } from "./sync.js";
 const $ = id => document.getElementById(id);
 const DRAFTS_KEY = "sell-post-drafts", DEFAULTS_KEY = "sell-post-defaults", LEGACY_KEY = "sell-post-draft";
@@ -238,17 +254,7 @@ function itemCard(item = {}){
   if (sell) {
     card.appendChild(areaField("品樣狀況", "condition", item.condition, "例如：功能正常"));
     card.appendChild(textField("保固證明", "warranty", item.warranty, "例如：個人保固7天"));
-    const photoText = (item.photos ?? []).map(p => typeof p === "string" ? p : (p.directUrl || p.pageUrl || "")).filter(Boolean).join("\n");
-    card.appendChild(areaField("實物照片連結（一行一個，先上傳圖床再貼直連）", "photos", photoText, "https://…"));
-    const upWrap = document.createElement("div");
-    const upLabel = document.createElement("label"); upLabel.textContent = "上傳照片預覽（發文仍需貼上方圖床直連）";
-    const file = document.createElement("input"); file.type = "file"; file.accept = "image/*"; file.multiple = true;
-    const preview = document.createElement("div"); preview.className = "photos-preview";
-    file.onchange = () => {
-      preview.innerHTML = "";
-      [...file.files].forEach(f => { const img = document.createElement("img"); img.src = URL.createObjectURL(f); preview.appendChild(img); });
-    };
-    upWrap.append(upLabel, file, preview); card.appendChild(upWrap);
+    card.appendChild(photoManager(card, item));
     card.appendChild(textField("商品連結（選填）", "link", item.link, "貼上商品頁連結"));
   } else {
     card.appendChild(areaField("細項希望（保固、狀況、配件希望）", "condition", item.condition, "例如：功能正常，終保佳，有盒佳"));
@@ -257,6 +263,122 @@ function itemCard(item = {}){
   card.appendChild(textField("備註（選填）", "note", item.note, "其他想補充的"));
   card.addEventListener("input", render);
   return card;
+}
+
+// --- 照片上傳 meee（經私人後端轉發；meee 對外部 Origin 擋 CORS） ---
+let activeCard = null;
+document.addEventListener("focusin", e => { const c = e.target.closest?.(".item"); if (c) activeCard = c; });
+document.addEventListener("click", e => { const c = e.target.closest?.(".item"); if (c) activeCard = c; });
+document.addEventListener("paste", e => {
+  if (mode !== "sell") return;
+  const files = [...(e.clipboardData?.items ?? [])]
+    .filter(i => i.kind === "file" && i.type.startsWith("image/"))
+    .map(i => i.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  e.preventDefault();
+  const card = (activeCard && document.contains(activeCard)) ? activeCard : document.querySelector(".item");
+  if (card) handlePhotoFiles(card, files);
+});
+function photoManager(card, item){
+  card._photos = normalizePhotos(item.photos).map(p => ({ ...p, status: "已上傳", thumb: p.directUrl }));
+  const wrap = document.createElement("div");
+  const label = document.createElement("label"); label.textContent = "實物照片（上傳 meee 圖床，直連自動填入產出文）";
+  const warn = document.createElement("div"); warn.className = "photo-warn"; warn.textContent = MEEE_WARNING;
+  const drop = document.createElement("div"); drop.className = "dropzone"; drop.tabIndex = 0;
+  drop.textContent = "點選挑照片，或把照片拖到這裡，或按 Ctrl+V 貼上（可多選）";
+  const file = document.createElement("input"); file.type = "file"; file.accept = "image/*"; file.multiple = true; file.hidden = true;
+  drop.onclick = () => { activeCard = card; file.click(); };
+  drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); file.click(); } };
+  file.onchange = () => { handlePhotoFiles(card, [...file.files]); file.value = ""; };
+  ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("drag"); }));
+  ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("drag"); }));
+  drop.addEventListener("drop", e => handlePhotoFiles(card, [...(e.dataTransfer?.files ?? [])]));
+  const list = document.createElement("div"); list.className = "photo-list";
+  card._photoList = list;
+  const manual = document.createElement("div"); manual.className = "manual-photo";
+  const manualInput = document.createElement("input"); manualInput.type = "text";
+  manualInput.placeholder = "或手動貼上照片直連 https://…";
+  const manualBtn = document.createElement("button"); manualBtn.type = "button"; manualBtn.className = "btn ghost small";
+  manualBtn.textContent = "新增連結";
+  manualBtn.onclick = () => {
+    const url = manualInput.value.trim();
+    if (!/^https?:\/\//.test(url)) { manualInput.focus(); return; }
+    card._photos.push(...normalizePhotos([url]).map(p => ({ ...p, status: "已上傳", thumb: p.directUrl })));
+    manualInput.value = ""; renderPhotoList(card); render();
+  };
+  manual.append(manualInput, manualBtn);
+  wrap.append(label, warn, drop, file, list, manual);
+  renderPhotoList(card);
+  return wrap;
+}
+function renderPhotoList(card){
+  const list = card._photoList; if (!list) return;
+  list.innerHTML = "";
+  (card._photos ?? []).forEach((photo, index) => {
+    const row = document.createElement("div"); row.className = "photo-row";
+    const img = document.createElement("img"); img.alt = photo.name || "照片縮圖";
+    img.src = photo.thumb || photo.directUrl || "";
+    const main = document.createElement("div"); main.className = "photo-main";
+    const url = document.createElement("div"); url.className = "photo-url";
+    url.textContent = photo.directUrl || photo.name || "照片";
+    const status = document.createElement("div");
+    status.className = "photo-status" + (photo.error ? " err" : "");
+    status.textContent = photo.error || photo.status || "";
+    const ops = document.createElement("div"); ops.className = "photo-ops";
+    const mkBtn = (text, fn, disabled = false) => {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = text;
+      b.disabled = disabled; b.onclick = fn; return b;
+    };
+    ops.append(
+      mkBtn("複製直連", async () => { await navigator.clipboard.writeText(photo.directUrl); $("copyMsg").textContent = "已複製照片直連"; }, !photo.directUrl),
+    );
+    if (photo.pageUrl) {
+      const a = document.createElement("a"); a.href = photo.pageUrl; a.target = "_blank"; a.rel = "noopener";
+      a.textContent = "meee 頁面"; ops.append(a);
+    }
+    if (photo.error && photo.file) ops.append(mkBtn("重試上傳", () => uploadOnePhoto(card, photo)));
+    ops.append(
+      mkBtn("上移", () => { card._photos = movePhoto(card._photos, index, -1); renderPhotoList(card); render(); }, index === 0),
+      mkBtn("下移", () => { card._photos = movePhoto(card._photos, index, 1); renderPhotoList(card); render(); }, index === card._photos.length - 1),
+      mkBtn("移除", () => { card._photos = removePhoto(card._photos, index); renderPhotoList(card); render(); }),
+    );
+    main.append(url, status, ops);
+    row.append(img, main);
+    list.appendChild(row);
+  });
+}
+async function handlePhotoFiles(card, files){
+  const images = files.filter(f => f && (f.type.startsWith("image/") || validatePhotoFile(f).ok));
+  const entries = [];
+  for (const f of images) {
+    const check = validatePhotoFile(f);
+    const entry = { directUrl: "", pageUrl: "", name: f.name || "貼上的照片", file: f,
+      thumb: URL.createObjectURL(f), status: check.ok ? "等待上傳…" : "", error: check.ok ? "" : check.error };
+    card._photos.push(entry);
+    if (check.ok) entries.push(entry);
+  }
+  renderPhotoList(card);
+  for (const entry of entries) await uploadOnePhoto(card, entry);
+}
+async function uploadOnePhoto(card, entry){
+  entry.error = "";
+  try {
+    entry.status = "處理中（移除 EXIF）…"; renderPhotoList(card);
+    const { blob, contentType } = await reencodePhoto(entry.file);
+    if (!syncConfig.url || !syncConfig.code) {
+      throw new Error("尚未設定後端：請先在下方「雲端同步」填後端 URL 與登入碼並儲存（照片經你的私人後端轉發 meee）。");
+    }
+    entry.status = "上傳 meee 中…"; renderPhotoList(card);
+    const result = await syncClient().uploadPhoto({
+      contentType, dataBase64: await blobToBase64(blob), fileName: entry.name,
+    });
+    entry.directUrl = result.directUrl; entry.pageUrl = result.pageUrl || "";
+    entry.thumb = result.directUrl; entry.status = "已上傳"; delete entry.file;
+  } catch (err) {
+    entry.error = `上傳失敗：${err.message}`;
+    entry.status = "";
+  }
+  renderPhotoList(card); render();
 }
 function payload(){
   return {
@@ -269,7 +391,7 @@ function payload(){
       warranty: div.querySelector(".warranty")?.value.trim() ?? "",
       note: div.querySelector(".note")?.value.trim() ?? "",
       link: div.querySelector(".link")?.value.trim() ?? "",
-      photos: (div.querySelector(".photos")?.value ?? "").split(/\n/).map(s => s.trim()).filter(Boolean),
+      photos: (div._photos ?? []).filter(p => p.directUrl).map(p => ({ directUrl: p.directUrl, pageUrl: p.pageUrl || "", name: p.name || "" })),
     })),
     common: {
       region: $("region").value.trim(),
