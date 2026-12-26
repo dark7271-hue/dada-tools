@@ -1,0 +1,67 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>做二休二排班表</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:"PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui;background:#faf3ea;color:#3d2c22}
+main{max-width:1024px;margin:auto;padding:16px 16px calc(32px + env(safe-area-inset-bottom))}
+.card{background:#fff8f0;border:1px solid #e8d5c0;border-radius:16px;padding:16px;margin-bottom:16px}
+button{cursor:pointer;border:1px solid #d9bfa5;background:#fff;border-radius:10px;padding:8px 12px;color:#3d2c22}
+.primary{background:#c0562f;color:#fff;border:none;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.day{min-height:64px;text-align:left;border-radius:12px;padding:6px}
+.work{background:#fde8d7}.rest{background:#e6f4ea}.overtime{background:#fef3c7}.leave{background:#ffe4e6}
+.swap-work,.swap-rest{background:#ede9fe}.dim{opacity:.42}.today{outline:2px solid #c0562f}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;text-align:center}
+.stats b{font-size:30px}.head{display:flex;justify-content:space-between;align-items:center}
+</style></head><body><main>
+<div class="card"><h1>做二休二排班表</h1><p id="today"></p><p id="nextWork"></p><p>基準日 <input type="date" id="baseline" value="2026-12-25">（連續上班兩天的第 1 天）</p></div>
+<div class="card stats" id="stats"></div>
+<div class="card"><div class="head"><button id="prev">‹</button><h2 id="title"></h2><span><button id="thisMonth">回本月</button> <button id="next">›</button></span></div>
+<div class="grid" id="cal"></div><p>點任一天可標記加班／請假／調班，不影響後續循環。</p>
+<div id="editor"></div></div>
+<div class="card"><h3>匯出 .ics（只含整天「上班」，無提醒）</h3>
+<p>範圍：檢視月份起 3 個月，共 <b id="icsCount"></b> 筆。同一範圍請勿重複匯入。</p>
+<button class="primary" id="dl">下載 .ics 檔案</button></div>
+</main><script type="module">
+import {dayType,monthStats,buildIcs,workDaysInRange,nextWorkDay} from "./schedule.js";
+const $=id=>document.getElementById(id);
+let baseline=localStorage.getItem("baseline")||"2026-12-25";
+let overrides=JSON.parse(localStorage.getItem("overrides")||"{}");
+let view=new Date(); view.setDate(1);
+const label={work:"A 班",rest:"休假",overtime:"加班",leave:"請假","swap-work":"調班上班","swap-rest":"調班休假"};
+const iso=d=>d.toISOString().slice(0,10);
+function render(){
+ $("baseline").value=baseline;
+ const now=new Date(), today=iso(new Date(Date.UTC(now.getFullYear(),now.getMonth(),now.getDate())));
+ $("today").textContent=`今天 ${today}：${label[dayType(today,overrides[today],baseline)]}`;
+ const nw=nextWorkDay(today,overrides,baseline);
+ $("nextWork").textContent=`下一個上班日 ${nw.date}：${label[nw.type]}`;
+ const y=view.getFullYear(),m=view.getMonth()+1,s=monthStats(y,m,overrides,baseline);
+ $("stats").innerHTML=`<div><b>${s.work}</b>天<br>本月上班</div><div><b>${s.overtime}</b>天<br>本月加班</div><div><b>${s.rest}</b>天<br>本月休假</div>`;
+ $("title").textContent=`${y} 年 ${m} 月`;
+ const first=new Date(Date.UTC(y,m-1,1)); first.setUTCDate(1-first.getUTCDay());
+ $("cal").innerHTML="";
+ for(let i=0;i<42;i++){const d=new Date(first);d.setUTCDate(first.getUTCDate()+i);const date=iso(d);
+  const t=dayType(date,overrides[date],baseline),b=document.createElement("button");
+  b.className=`day ${t}`+(d.getUTCMonth()!==m-1?" dim":"")+(date===today?" today":"");
+  b.innerHTML=`<b>${d.getUTCDate()}</b><br>${label[t]}`;b.onclick=()=>edit(date);$("cal").append(b);}
+ const start=`${y}-${String(m).padStart(2,"0")}-01`;
+ const endD=new Date(Date.UTC(y,m+2,0));const end=iso(endD);
+ $("icsCount").textContent=workDaysInRange(start,end,overrides,baseline).length;
+ $("dl").onclick=()=>{const blob=new Blob([buildIcs(start,end,overrides,baseline)],{type:"text/calendar"});
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);
+  a.download=`做二休二班表_${start.replace(/-/g,"")}-${end.replace(/-/g,"")}.ics`;a.click();};
+}
+function edit(date){
+ $("editor").innerHTML=`<h3>${date}（循環：${label[dayType(date,undefined,baseline)]}）</h3>`+
+ [["","依循環"],["overtime","加班"],["leave","請假"],["swap","調班"]].map(([v,t])=>
+ `<button data-v="${v}">${t}</button>`).join(" ");
+ $("editor").querySelectorAll("button").forEach(b=>b.onclick=()=>{
+  if(b.dataset.v)overrides[date]=b.dataset.v;else delete overrides[date];
+  localStorage.setItem("overrides",JSON.stringify(overrides));render();edit(date);});
+}
+$("baseline").onchange=e=>{if(e.target.value){baseline=e.target.value;localStorage.setItem("baseline",baseline);render();}};
+$("prev").onclick=()=>{view.setMonth(view.getMonth()-1);render();};
+$("next").onclick=()=>{view.setMonth(view.getMonth()+1);render();};
+$("thisMonth").onclick=()=>{view=new Date();view.setDate(1);render();};
+render();
+</script></body></html>

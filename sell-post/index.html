@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>買賣文產生器</title>
+<style>
+  :root{--bg:#faf3ea;--card:#fff8f0;--ink:#3d2c22;--accent:#c0562f;--border:#e8d5c4}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  h1{font-size:20px}.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px}
+  label{display:block;font-size:13px;margin:8px 0 4px}input,select,textarea{width:100%;padding:9px;border:1px solid var(--border);border-radius:8px;background:#fff;color:var(--ink)}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:15px;cursor:pointer}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  pre{white-space:pre-wrap;background:#fff;border:1px solid var(--border);border-radius:8px;padding:12px;min-height:120px}
+  .tabs{display:flex;gap:8px;margin-bottom:10px}.tabs button{flex:1}
+</style>
+</head>
+<body>
+<h1>買賣文產生器</h1>
+<div class="card">
+  <div class="row">
+    <div><label>模式</label><select id="mode"><option value="sell">出售</option><option value="buy">徵求</option></select></div>
+    <div><label>地區</label><input id="region" placeholder="例：台南"></div>
+  </div>
+  <div id="items"></div>
+  <p><button class="ghost" id="addItem">＋ 新增零件</button></p>
+  <div class="row">
+    <div><label>交易方式（逗號分隔）</label><input id="methods" placeholder="面交, 賣貨便"></div>
+    <div><label>議價</label><input id="negotiable" placeholder="可小議"></div>
+    <div><label>PTT 聯絡方式</label><input id="contactPtt" placeholder="站內信"></div>
+    <div><label>Facebook 聯絡方式</label><input id="contactFb" placeholder="私訊"></div>
+  </div>
+  <label>其他說明</label><textarea id="other" rows="2"></textarea>
+  <p><button id="saveDraft">儲存草稿</button> <button class="ghost" id="loadDraft">載入草稿</button></p>
+</div>
+<div class="card">
+  <div class="tabs"><button data-platform="ptt">PTT 版</button><button data-platform="facebook" class="ghost">Facebook 版</button></div>
+  <pre id="output"></pre>
+  <p><button id="copy">複製全文</button></p>
+</div>
+<script type="module">
+import { generatePost } from "./generator.js";
+const $ = id => document.getElementById(id);
+let platform = "ptt";
+function itemRow(item = {}) {
+  const div = document.createElement("div");
+  div.className = "item";
+  div.innerHTML = `<div class="row">
+    <div><label>零件名稱</label><input class="name" value="${item.name ?? ""}"></div>
+    <div><label>價格</label><input class="price" inputmode="numeric" value="${item.price ?? ""}"></div>
+    <div><label>數量</label><input class="qty" inputmode="numeric" value="${item.qty ?? "1"}"></div>
+    <div><label>狀況</label><input class="condition" value="${item.condition ?? ""}"></div>
+    <div><label>保固</label><input class="warranty" value="${item.warranty ?? ""}"></div>
+    <div><label>備註</label><input class="note" value="${item.note ?? ""}"></div>
+  </div>`;
+  div.addEventListener("input", render);
+  return div;
+}
+function payload() {
+  return {
+    mode: $("mode").value,
+    items: [...document.querySelectorAll(".item")].map(div => ({
+      name: div.querySelector(".name").value.trim(),
+      price: div.querySelector(".price").value.trim(),
+      qty: div.querySelector(".qty").value.trim(),
+      condition: div.querySelector(".condition").value.trim(),
+      warranty: div.querySelector(".warranty").value.trim(),
+      note: div.querySelector(".note").value.trim(),
+    })),
+    common: {
+      region: $("region").value.trim(),
+      methods: $("methods").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+      negotiable: $("negotiable").value.trim(),
+      contactPtt: $("contactPtt").value.trim(),
+      contactFb: $("contactFb").value.trim(),
+      other: $("other").value.trim(),
+    },
+  };
+}
+function render() {
+  const { title, body } = generatePost(payload(), platform);
+  $("output").textContent = `${title}\n\n${body}`;
+}
+$("items").appendChild(itemRow());
+$("addItem").onclick = () => { $("items").appendChild(itemRow()); render(); };
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  platform = b.dataset.platform;
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("ghost", x !== b));
+  render();
+});
+document.addEventListener("input", render);
+$("copy").onclick = () => navigator.clipboard.writeText($("output").textContent);
+$("saveDraft").onclick = () => localStorage.setItem("sell-post-draft", JSON.stringify(payload()));
+$("loadDraft").onclick = () => {
+  const raw = localStorage.getItem("sell-post-draft");
+  if (!raw) return;
+  const p = JSON.parse(raw);
+  $("mode").value = p.mode; $("region").value = p.common.region ?? "";
+  $("methods").value = (p.common.methods ?? []).join(", ");
+  $("negotiable").value = p.common.negotiable ?? "";
+  $("contactPtt").value = p.common.contactPtt ?? "";
+  $("contactFb").value = p.common.contactFb ?? "";
+  $("other").value = p.common.other ?? "";
+  $("items").innerHTML = "";
+  (p.items.length ? p.items : [{}]).forEach(i => $("items").appendChild(itemRow(i)));
+  render();
+};
+render();
+</script>
+</body>
+</html>
