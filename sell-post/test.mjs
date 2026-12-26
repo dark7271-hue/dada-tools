@@ -42,3 +42,29 @@ const empty = generatePost({ mode: "sell", items: [], common: {} }, "ptt");
 has(empty.title, "電腦零件", "fallback title");
 
 console.log(`PASS ${n} assertions`);
+
+// --- alignment with Space version: photos, link, drafts, defaults ---
+import { photoUrls, normalizeDefaults, applyDefaults, upsertDraft, duplicateDraft, deleteDraft } from "./generator.js";
+const withPhotos = generatePost({mode:"sell",items:[{name:"RX580",price:"1038",link:"https://example.com/item",photos:["https://img.example/a.jpg",{directUrl:"https://img.example/b.jpg",pageUrl:"https://img.example/p"}]}],common:{}},"ptt");
+has(withPhotos.body,"連結：https://example.com/item","item link");
+has(withPhotos.body,"照片1：https://img.example/a.jpg","photo string");
+has(withPhotos.body,"照片2：https://img.example/b.jpg","photo directUrl preferred");
+eq(photoUrls({photos:[{pageUrl:"https://img.example/p"}]})[0],"https://img.example/p","photo pageUrl fallback");
+eq(photoUrls({}).length,0,"no photos");
+
+const defaults = normalizeDefaults({region:"台南",methods:["面交"],contactPtt:"站內信",extra:"x"});
+eq(defaults.region,"台南","defaults region"); assert.ok(!("extra" in defaults)); n++;
+const applied = applyDefaults({mode:"sell",items:[],common:{region:""}}, defaults);
+eq(applied.common.region,"台南","defaults applied when empty");
+eq(applyDefaults({common:{region:"高雄"}}, defaults).common.region,"高雄","explicit value wins");
+
+let drafts = upsertDraft([], {id:1,name:"A",payload:{}});
+drafts = upsertDraft(drafts, {id:2,name:"B",payload:{}});
+drafts = upsertDraft(drafts, {id:1,name:"A2",payload:{}});
+eq(drafts.length,2,"upsert updates not duplicates"); eq(drafts[0].name,"A2","upsert renamed");
+drafts = duplicateDraft(drafts, 1, 99);
+eq(drafts.length,3,"duplicate adds"); has(drafts[2].name,"複製","duplicate name");
+drafts = deleteDraft(drafts, 2);
+eq(drafts.length,2,"delete draft"); assert.ok(!drafts.some(d=>d.id===2)); n++;
+eq(duplicateDraft(drafts, 12345).length,2,"duplicate missing id no-op");
+console.log(`PASS total ${n} assertions (incl. alignment)`);

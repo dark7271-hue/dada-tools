@@ -7,6 +7,12 @@ export function formatPrice(price) {
   return `NT$${Math.round(n).toLocaleString("en-US")}`;
 }
 
+// Accept photo entries as strings or {directUrl,pageUrl,name} objects.
+export function photoUrls(item) {
+  const photos = Array.isArray(item?.photos) ? item.photos : [];
+  return photos.map(p => typeof p === "string" ? p.trim() : (p?.directUrl || p?.pageUrl || "").trim()).filter(Boolean);
+}
+
 function itemLines(item, index) {
   const lines = [];
   const qty = item.qty && Number(item.qty) > 1 ? ` ×${item.qty}` : "";
@@ -15,6 +21,7 @@ function itemLines(item, index) {
   if (item.warranty) lines.push(`   保固：${item.warranty}`);
   if (item.note) lines.push(`   備註：${item.note}`);
   if (item.link) lines.push(`   連結：${item.link}`);
+  photoUrls(item).forEach((url, i) => lines.push(`   照片${i + 1}：${url}`));
   return lines;
 }
 
@@ -56,4 +63,38 @@ export function validatePayload(payload) {
     if (!item?.name) errors.push(`第 ${i + 1} 項缺少名稱`);
   });
   return errors;
+}
+
+// --- Drafts & defaults (pure helpers; storage is localStorage in the page) ---
+export function normalizeDefaults(common = {}) {
+  return {
+    region: common.region ?? "",
+    methods: Array.isArray(common.methods) ? [...common.methods] : [],
+    negotiable: common.negotiable ?? "",
+    contactPtt: common.contactPtt ?? "",
+    contactFb: common.contactFb ?? "",
+    other: common.other ?? "",
+  };
+}
+export function applyDefaults(payload, defaults) {
+  const p = structuredClone(payload ?? { mode: "sell", items: [], common: {} });
+  const d = normalizeDefaults(defaults);
+  p.common = { ...d, ...Object.fromEntries(Object.entries(p.common ?? {}).filter(([, v]) => v !== "" && !(Array.isArray(v) && !v.length))) };
+  return p;
+}
+// drafts: [{id,name,mode,payload,updatedAt}] ; returns new array
+export function upsertDraft(drafts, draft) {
+  const list = Array.isArray(drafts) ? [...drafts] : [];
+  const i = draft.id != null ? list.findIndex(d => d.id === draft.id) : -1;
+  if (i >= 0) list[i] = { ...list[i], ...draft };
+  else list.push({ ...draft, id: draft.id ?? Date.now() });
+  return list;
+}
+export function duplicateDraft(drafts, id, now = Date.now()) {
+  const src = (drafts ?? []).find(d => d.id === id);
+  if (!src) return [...(drafts ?? [])];
+  return [...drafts, { ...structuredClone(src), id: now, name: `${src.name || "未命名草稿"}（複製）`, updatedAt: new Date(now).toISOString() }];
+}
+export function deleteDraft(drafts, id) {
+  return (drafts ?? []).filter(d => d.id !== id);
 }

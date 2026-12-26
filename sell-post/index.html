@@ -6,18 +6,36 @@
 <title>買賣文產生器</title>
 <style>
   :root{--bg:#faf3ea;--card:#fff8f0;--ink:#3d2c22;--accent:#c0562f;--border:#e8d5c4}
-  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom));max-width:860px;margin-inline:auto}
   h1{font-size:20px}.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:14px}
   label{display:block;font-size:13px;margin:8px 0 4px}input,select,textarea{width:100%;padding:9px;border:1px solid var(--border);border-radius:8px;background:#fff;color:var(--ink)}
-  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:560px){.row{grid-template-columns:1fr}}
   button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:10px 14px;font-size:15px;cursor:pointer}
   button.ghost{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+  button.small{padding:6px 10px;font-size:13px}
   pre{white-space:pre-wrap;background:#fff;border:1px solid var(--border);border-radius:8px;padding:12px;min-height:120px}
   .tabs{display:flex;gap:8px;margin-bottom:10px}.tabs button{flex:1}
+  .item{border:1px solid var(--border);border-radius:10px;padding:10px;margin-top:10px;background:#fff}
+  .item-head{display:flex;justify-content:space-between;align-items:center}
+  .hint{font-size:12px;opacity:.75}
 </style>
 </head>
 <body>
 <h1>買賣文產生器</h1>
+<div class="card">
+  <label>草稿</label>
+  <div class="row">
+    <select id="draftList"><option value="">（新草稿）</option></select>
+    <input id="draftName" placeholder="草稿名稱">
+  </div>
+  <p>
+    <button id="saveDraft">儲存草稿</button>
+    <button class="ghost" id="newDraft">新增</button>
+    <button class="ghost" id="dupDraft">複製</button>
+    <button class="ghost" id="delDraft">刪除</button>
+  </p>
+  <p class="hint">草稿與預設值只存在這台裝置的瀏覽器，不會上傳。</p>
+</div>
 <div class="card">
   <div class="row">
     <div><label>模式</label><select id="mode"><option value="sell">出售</option><option value="buy">徵求</option></select></div>
@@ -32,28 +50,51 @@
     <div><label>Facebook 聯絡方式</label><input id="contactFb" placeholder="私訊"></div>
   </div>
   <label>其他說明</label><textarea id="other" rows="2"></textarea>
-  <p><button id="saveDraft">儲存草稿</button> <button class="ghost" id="loadDraft">載入草稿</button></p>
+  <p><button class="ghost" id="saveDefaults">記住共通欄位為預設</button></p>
 </div>
 <div class="card">
   <div class="tabs"><button data-platform="ptt">PTT 版</button><button data-platform="facebook" class="ghost">Facebook 版</button></div>
   <pre id="output"></pre>
-  <p><button id="copy">複製全文</button></p>
+  <p><button id="copy">複製全文</button> <span class="hint" id="copyMsg"></span></p>
 </div>
 <script type="module">
-import { generatePost } from "./generator.js";
+import { generatePost, normalizeDefaults, applyDefaults, upsertDraft, duplicateDraft, deleteDraft } from "./generator.js";
 const $ = id => document.getElementById(id);
-let platform = "ptt";
+const DRAFTS_KEY = "sell-post-drafts", DEFAULTS_KEY = "sell-post-defaults", LEGACY_KEY = "sell-post-draft";
+let platform = "ptt", currentId = null;
+const load = (k, fb) => { try { return JSON.parse(localStorage.getItem(k)) ?? fb; } catch { return fb; } };
+let drafts = load(DRAFTS_KEY, []);
+// migrate old single draft
+const legacy = load(LEGACY_KEY, null);
+if (legacy && !drafts.length) { drafts = [{ id: Date.now(), name: "舊草稿", mode: legacy.mode, payload: legacy, updatedAt: new Date().toISOString() }]; saveDrafts(); }
+function saveDrafts(){ localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts)); refreshDraftList(); }
+function refreshDraftList(){
+  const sel = $("draftList"); sel.innerHTML = '<option value="">（新草稿）</option>';
+  drafts.forEach(d => { const o = document.createElement("option"); o.value = d.id; o.textContent = d.name || "未命名草稿"; sel.appendChild(o); });
+  sel.value = currentId ?? "";
+}
+function field(label, cls, value, ph=""){
+  const wrap = document.createElement("div");
+  const l = document.createElement("label"); l.textContent = label;
+  const i = document.createElement("input"); i.className = cls; i.value = value ?? ""; i.placeholder = ph;
+  wrap.append(l, i); return wrap;
+}
 function itemRow(item = {}) {
-  const div = document.createElement("div");
-  div.className = "item";
-  div.innerHTML = `<div class="row">
-    <div><label>零件名稱</label><input class="name" value="${item.name ?? ""}"></div>
-    <div><label>價格</label><input class="price" inputmode="numeric" value="${item.price ?? ""}"></div>
-    <div><label>數量</label><input class="qty" inputmode="numeric" value="${item.qty ?? "1"}"></div>
-    <div><label>狀況</label><input class="condition" value="${item.condition ?? ""}"></div>
-    <div><label>保固</label><input class="warranty" value="${item.warranty ?? ""}"></div>
-    <div><label>備註</label><input class="note" value="${item.note ?? ""}"></div>
-  </div>`;
+  const div = document.createElement("div"); div.className = "item";
+  const head = document.createElement("div"); head.className = "item-head";
+  const title = document.createElement("strong"); title.textContent = "零件";
+  const del = document.createElement("button"); del.className = "ghost small"; del.textContent = "刪除此零件";
+  del.onclick = () => { div.remove(); render(); };
+  head.append(title, del); div.appendChild(head);
+  const row = document.createElement("div"); row.className = "row";
+  row.append(field("零件名稱","name",item.name), field("價格","price",item.price), field("數量","qty",item.qty ?? "1"),
+    field("狀況","condition",item.condition), field("保固","warranty",item.warranty), field("備註","note",item.note),
+    field("商品連結","link",item.link,"https://…"));
+  div.appendChild(row);
+  const pl = document.createElement("label"); pl.textContent = "照片連結（一行一個，先上傳圖床再貼直連）";
+  const pt = document.createElement("textarea"); pt.className = "photos"; pt.rows = 2; pt.placeholder = "https://…";
+  pt.value = (item.photos ?? []).map(p => typeof p === "string" ? p : (p.directUrl || p.pageUrl || "")).filter(Boolean).join("\n");
+  div.append(pl, pt);
   div.addEventListener("input", render);
   return div;
 }
@@ -67,6 +108,8 @@ function payload() {
       condition: div.querySelector(".condition").value.trim(),
       warranty: div.querySelector(".warranty").value.trim(),
       note: div.querySelector(".note").value.trim(),
+      link: div.querySelector(".link").value.trim(),
+      photos: div.querySelector(".photos").value.split(/\n/).map(s => s.trim()).filter(Boolean),
     })),
     common: {
       region: $("region").value.trim(),
@@ -78,11 +121,21 @@ function payload() {
     },
   };
 }
+function fill(p) {
+  $("mode").value = p.mode ?? "sell"; $("region").value = p.common?.region ?? "";
+  $("methods").value = (p.common?.methods ?? []).join(", ");
+  $("negotiable").value = p.common?.negotiable ?? "";
+  $("contactPtt").value = p.common?.contactPtt ?? "";
+  $("contactFb").value = p.common?.contactFb ?? "";
+  $("other").value = p.common?.other ?? "";
+  $("items").innerHTML = "";
+  (p.items?.length ? p.items : [{}]).forEach(i => $("items").appendChild(itemRow(i)));
+  render();
+}
 function render() {
   const { title, body } = generatePost(payload(), platform);
   $("output").textContent = `${title}\n\n${body}`;
 }
-$("items").appendChild(itemRow());
 $("addItem").onclick = () => { $("items").appendChild(itemRow()); render(); };
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   platform = b.dataset.platform;
@@ -90,23 +143,25 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   render();
 });
 document.addEventListener("input", render);
-$("copy").onclick = () => navigator.clipboard.writeText($("output").textContent);
-$("saveDraft").onclick = () => localStorage.setItem("sell-post-draft", JSON.stringify(payload()));
-$("loadDraft").onclick = () => {
-  const raw = localStorage.getItem("sell-post-draft");
-  if (!raw) return;
-  const p = JSON.parse(raw);
-  $("mode").value = p.mode; $("region").value = p.common.region ?? "";
-  $("methods").value = (p.common.methods ?? []).join(", ");
-  $("negotiable").value = p.common.negotiable ?? "";
-  $("contactPtt").value = p.common.contactPtt ?? "";
-  $("contactFb").value = p.common.contactFb ?? "";
-  $("other").value = p.common.other ?? "";
-  $("items").innerHTML = "";
-  (p.items.length ? p.items : [{}]).forEach(i => $("items").appendChild(itemRow(i)));
-  render();
+$("copy").onclick = async () => { await navigator.clipboard.writeText($("output").textContent); $("copyMsg").textContent = "已複製"; };
+$("saveDraft").onclick = () => {
+  const p = payload();
+  const name = $("draftName").value.trim() || p.items.find(i => i.name)?.name || "未命名草稿";
+  const draft = { id: currentId ?? Date.now(), name, mode: p.mode, payload: p, updatedAt: new Date().toISOString() };
+  drafts = upsertDraft(drafts, draft); currentId = draft.id; $("draftName").value = name; saveDrafts();
 };
-render();
+$("newDraft").onclick = () => { currentId = null; $("draftName").value = ""; fill(applyDefaults({mode:"sell",items:[{}],common:{}}, load(DEFAULTS_KEY, {}))); refreshDraftList(); };
+$("dupDraft").onclick = () => { if (currentId == null) return; drafts = duplicateDraft(drafts, currentId); saveDrafts(); };
+$("delDraft").onclick = () => { if (currentId == null) return; drafts = deleteDraft(drafts, currentId); currentId = null; $("draftName").value = ""; saveDrafts(); };
+$("draftList").onchange = () => {
+  const d = drafts.find(x => String(x.id) === $("draftList").value);
+  if (!d) { currentId = null; return; }
+  currentId = d.id; $("draftName").value = d.name ?? ""; fill(d.payload);
+};
+$("saveDefaults").onclick = () => localStorage.setItem(DEFAULTS_KEY, JSON.stringify(normalizeDefaults(payload().common)));
+// init: apply remembered defaults like the Space version
+fill(applyDefaults({mode:"sell",items:[{}],common:{}}, load(DEFAULTS_KEY, {})));
+refreshDraftList();
 </script>
 </body>
 </html>
