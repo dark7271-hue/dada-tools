@@ -4,28 +4,44 @@
 依功能規格（欄位結構）原創重建，未複製第三方原始碼，不含任何草稿或聯絡資訊。
 
 ## 功能
-- 出售／徵求模式，多項零件（名稱、價格、數量、狀況、保固、備註、商品連結、照片連結）
+- 出售／徵求模式，多項零件（名稱、價格、數量、狀況、保固、備註、商品連結、照片）
 - 多草稿管理（命名、儲存、載入、複製、刪除）與共通欄位預設（記住後下次自動帶入）
 - 地區、交易方式、議價、PTT／Facebook 聯絡方式、其他說明
 - 即時產生 PTT 版與 Facebook 版標題＋內文，一鍵複製
-- 草稿與共通欄位只存 localStorage（本機瀏覽器，不上傳伺服器）
+- 草稿與共通欄位存 localStorage，並可同步到私人試算表（見下）
+- 照片上傳 meee 圖床，直連自動填入產出文（見下）
+- JSON 匯出／匯入備份（與雲端同步並存）
+
+## 雲端同步（私人試算表）
+- 後端：私人 Apps Script Web App（`backend/Code.gs` v2，已部署），資料存私人試算表
+  `drafts`／`settings` 分頁；前端邏輯在 `sync.js`。
+- 前端「雲端同步」卡：後端 `/exec` 網址**已預填**（網址不是秘密，把關靠登入碼），
+  **登入碼由使用者填寫、只存本機 localStorage，程式碼不寫死**；共用裝置請勿儲存登入碼。
+- 勾選啟用並儲存後：開啟頁面自動同步一次，也可按「立即同步」/「測試連線」。
+  草稿存/複製即時推上、刪除即時刪雲端（離線或未啟用時記入待刪佇列，下次同步先刪），
+  共通欄位變更後自動推上；合併以 `updatedAt` / `common_updated_at` 比新舊，較新者勝。
+- 請求走 POST + `text/plain` 簡單請求避 CORS 預檢，登入碼只放 body、不進網址。
+- 後端部署/更新步驟見 `backend/DEPLOY.md`。
+
+## 照片：上傳 meee（經後端轉發）
+- meee.com.tw 的 `/api/*` 對外部 Origin 回 403 且無 CORS 標頭（已驗證），瀏覽器無法直連，
+  故經後端 `uploadPhoto`（驗登入碼後）轉發：取預簽名 URL → PUT R2 → 登記（`public:false`，
+  不上貼文牆，但有連結者皆可看）。後端不保存照片、不回傳預簽名 URL。
+- 前端：點選（多選）／拖放／Ctrl+V 貼上，逐張上傳；上傳前 canvas 重編碼**移除 EXIF**、
+  長邊縮至 2560、重編碼後上限 8 MB（超限自動降品質/尺寸）；縮圖清單可複製直連、開 meee 頁面、
+  上移／下移／移除，失敗可重試；也可手動貼上其他圖床直連。
+- 警告文字常駐照片區：畫面個資自行確認、移除連結不刪圖床圖片。
+- 照片上傳只需填登入碼（網址已預填），不強制啟用草稿同步。
 
 ## 備份 / 跨裝置搬移（JSON）
-取代先前的私人試算表雲端同步（同步設定 UI 與 `sync.js` 已移除）：
 - **匯出 JSON**：下載 `sell-post-backup-YYYYMMDDHHmm.json`，含全部草稿 + 共通欄位。
 - **匯入 JSON**：選檔讀入後二選一確認——
   - 合併：同 id 草稿取 `updatedAt` 較新者、新草稿加入、本機獨有保留；共通欄位本機已有值優先、只補空白。
   - 覆蓋：草稿與共通欄位整批換成檔案內容（會再確認一次，無法復原）。
   - 兩次都按取消＝放棄匯入，本機不變。格式不符的檔案會直接報錯、不動本機資料。
+  - 已啟用雲端同步時，匯入後自動推上雲端（覆蓋模式並刪除雲端多餘草稿）。
 - 匯出檔含聯絡方式與照片連結，請自行保管、勿公開張貼。
 - 純邏輯在 `backup.js`（`buildExport` / `parseImport` / `applyImport`），有單元測試。
-
-## 照片：貼直連 + 本機預覽（不上傳）
-取捨說明：
-- meee 圖床直連上傳**不可行（已驗證）**：meee.com.tw 的 `/api/*` 對外部 Origin 回 403 且無 CORS 標頭，純前端（GitHub Pages）瀏覽器無法直連。
-- 先前作法是經私人 Apps Script 後端 `uploadPhoto` 轉發（需填後端 URL + 登入碼）。簡化後拿掉後端依賴與上傳按鈕，改為：**自行上傳 meee 或其他圖床 → 把照片直連貼回來**，直連自動填入產出文，縮圖清單可複製直連、開 meee 頁面、上移／下移／移除。
-- 本機選照片（點選／拖放／Ctrl+V）只供**本機預覽**確認畫面：不上傳、不進產出文／草稿／匯出檔；貼上直連後才算數。
-- 代價：多一步手動上傳，且本工具不再經手檔案、**不會移除 EXIF**——自行上傳前請確認畫面與定位等資訊；有直連者皆可看圖，移除連結不會刪除圖床上的圖片。
 
 ## 執行
 ```bash
@@ -35,17 +51,17 @@ python3 -m http.server 8000
 
 ## 測試
 ```bash
-node test.mjs       # 產生器 + 照片純邏輯 + JSON 備份 + index.html 靜態檢查（無同步 UI/sync.js）
-node mock-test.mjs  # 保留的 Apps Script 後端 mock（前端已不依賴）
+node test.mjs       # 產生器 + 照片 + JSON 備份 + sync.js 客戶端/合併 + index.html 靜態檢查
+node mock-test.mjs  # Apps Script 後端 mock + sync.js 客戶端對 mock 後端整合（不連真實服務）
 ```
 
-## 保留未刪：試算表 / Apps Script 後端
-私人試算表與 Apps Script 部署**不刪除**；`backend/Code.gs`、`backend/DEPLOY.md` 與後端 mock 測試保留在 repo，
-只是前端不再連它。日後若要恢復同步／後端轉發上傳，可從 git 歷史取回 `sync.js` 與舊版 `index.html`。
-注意：舊版 `sync.js` 曾預填後端 URL 並公開在 dada-tools，移除檔案不代表 URL 失效；
-後端仍靠 `ACCESS_CODE` 把關，若在意可到 Apps Script 換登入碼或停用部署。
+## 安全注意
+- 登入碼只存在 Apps Script 的 `ACCESS_CODE` 屬性與各裝置 localStorage，不進 repo/文件/聊天。
+- 後端 `/exec` 網址預填在 `sync.js`：知道網址但沒有登入碼拿不到資料；若在意可到
+  Apps Script 換登入碼（各裝置前端同步改填）或停用部署。
+- 試算表維持私人，不分享、不公開連結。
 
 ## 跨 AI 接手
 1. 先讀 repo 根目錄 README.md、ARCHITECTURE.md、AGENTS.md（monorepo 版）
-2. 本地修改、跑 `node test.mjs`、產出 diff
+2. 本地修改、跑 `node test.mjs` 與 `node mock-test.mjs`、產出 diff
 3. 使用者核准後才 commit/push，推送後讀回驗證

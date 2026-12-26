@@ -1,16 +1,18 @@
-// 買賣文照片：貼直連 + 本機預覽（不上傳）。
-// 取捨（已驗證）：meee.com.tw 的 /api/* 對外部 Origin 回 403 且無 CORS 標頭，
-// 純前端（GitHub Pages）瀏覽器無法直連上傳；先前靠私人 Apps Script 後端轉發，
-// 簡化後拿掉後端依賴，改由使用者自行上傳圖床（meee 或其他）再貼照片直連。
-// 本機選的照片只在本機預覽，不進產出文／草稿／匯出檔；貼上直連後才會進。
-// 注意：本工具不經手檔案、不會移除 EXIF，自行上傳前請確認定位等資訊。
+// 買賣文照片：經私人 Apps Script 後端轉發上傳 meee 圖床，直連自動填入產出文。
+// 為何經後端：meee.com.tw 的 /api/* 對外部 Origin 回 403 且無 CORS 標頭（已驗證），
+// 純前端（GitHub Pages）瀏覽器無法直連；後端驗登入碼後轉發（backend/Code.gs uploadPhoto）。
+// 上傳前前端以 canvas 重編碼移除 EXIF（定位等）；也可手動貼上其他圖床直連。
 
 export const PHOTO_WARNING =
-  "本工具不直接上傳照片：請先自行上傳到 meee 或其他圖床，再把照片直連貼到下方，" +
-  "直連會自動填入產出文（任何人有連結都能看）。本機選照片只供預覽、不會上傳，" +
-  "也不會進產出文或草稿。上傳前請自行確認畫面與 EXIF 沒有地址、定位、電話、證件等個資（本工具不會移除 EXIF）。";
-// 舊名相容（舊版警告文字已不適用，內容同上）。
+  "照片會上傳到 meee 圖床（不上貼文牆，但任何人有連結都能看），直連自動填入產出文。" +
+  "上傳前會以 canvas 重編碼移除 EXIF（定位等資訊），但畫面本身請先確認沒有地址、電話、證件等個資。" +
+  "在此移除照片只是拿掉連結，不會刪除圖床上的圖片。";
 export const MEEE_WARNING = PHOTO_WARNING;
+
+// 重編碼後上限（後端 base64 上限約 9 MB，留邊際）；原始檔上限避免瀏覽器爆記憶體。
+export const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+export const MAX_SOURCE_PHOTO_BYTES = 30 * 1024 * 1024;
+export const MAX_PHOTO_DIMENSION = 2560;
 
 const ACCEPTED = new Set([
   "image/jpeg", "image/jpg", "image/pjpeg", "image/png", "image/apng",
@@ -18,13 +20,38 @@ const ACCEPTED = new Set([
   "image/heic", "image/heif", "image/tiff",
 ]);
 
-// 本機預覽前的格式檢查（不上傳，無大小上限）。
+// 上傳前格式/大小檢查（canvas 重編碼前的第一關）。
 export function validatePhotoFile(file) {
   const type = String(file?.type ?? "").toLowerCase();
   if (!ACCEPTED.has(type)) {
     return { ok: false, error: `不支援此格式${type ? ` (${type})` : ""}，請改用 JPG / PNG / WebP / GIF。` };
   }
+  if (Number(file?.size ?? 0) > MAX_SOURCE_PHOTO_BYTES) {
+    return { ok: false, error: "照片原始檔太大（超過 30 MB），請先縮小再上傳。" };
+  }
   return { ok: true };
+}
+
+// canvas 重編碼計畫（純邏輯，瀏覽器端依此繪製）：
+// - 長邊縮到 MAX_PHOTO_DIMENSION 內（不放大），比例不變；
+// - PNG 保留 PNG（透明底），其餘輸出 JPEG（GIF 取第一格、動畫不保留）；
+// - 重編碼即移除 EXIF，輸出不帶原始 metadata。
+export function planReencode({ width, height, type } = {}) {
+  const w = Math.max(1, Math.round(Number(width) || 1));
+  const h = Math.max(1, Math.round(Number(height) || 1));
+  const scale = Math.min(1, MAX_PHOTO_DIMENSION / Math.max(w, h));
+  const isPng = String(type ?? "").toLowerCase().includes("png");
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+    contentType: isPng ? "image/png" : "image/jpeg",
+    quality: 0.9,
+  };
+}
+
+export function uploadFileName(name, contentType) {
+  const base = String(name ?? "photo").replace(/\.[^.]*$/, "").replace(/[^\w-]+/g, "_") || "photo";
+  return `${base}.${contentType === "image/png" ? "png" : "jpg"}`;
 }
 
 // 由 meee 直連推導頁面連結：https://i.meee.com.tw/<id>.<ext> -> https://meee.com.tw/<id>

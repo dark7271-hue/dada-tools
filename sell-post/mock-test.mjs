@@ -191,3 +191,28 @@ const draft1 = {
 
 }
 console.log(`PASS mock-test total ${n} assertions (incl. uploadPhoto)`);
+
+// sync.js 客戶端 <-> mock 後端整合：前端請求形狀與後端 API 對齊（不連真實服務）
+import { createSyncClient, DEFAULT_BACKEND_URL } from "./sync.js";
+{
+  const b4 = makeBackend({ ACCESS_CODE: MOCK });
+  const fetchImpl = async (url, opts) => {
+    eq(url, DEFAULT_BACKEND_URL, "client posts to prefilled exec url");
+    eq(opts.headers["Content-Type"].startsWith("text/plain"), true, "client simple request");
+    const res = b4.post(JSON.parse(opts.body));
+    return { text: async () => JSON.stringify(res) };
+  };
+  const client = createSyncClient({ url: DEFAULT_BACKEND_URL, code: MOCK, fetchImpl });
+  eq((await client.ping()).version, "sell-post-sheets-v2", "integration ping v2");
+  await client.saveDraft(draft1);
+  eq((await client.listDrafts()).length, 1, "integration draft roundtrip");
+  await client.saveSettings({ region: "範例市", methods: ["面交"] }, "2026-12-26T12:00:00.000Z");
+  eq((await client.getSettings()).common.region, "範例市", "integration settings roundtrip");
+  const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+  const up = await client.uploadPhoto({ contentType: "image/png", dataBase64: pngB64, fileName: "a.png" });
+  eq(up.directUrl, "https://i.meee.com.tw/AbC123.jpg", "integration uploadPhoto via backend");
+  eq((await client.deleteDraft(draft1.id)).deleted, true, "integration delete");
+  const wrong = createSyncClient({ url: DEFAULT_BACKEND_URL, code: "wrong", fetchImpl });
+  await assert.rejects(() => wrong.listDrafts(), /登入碼不正確/); n++;
+}
+console.log(`PASS mock-test integration, total ${n} assertions`);

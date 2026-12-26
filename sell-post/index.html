@@ -139,8 +139,23 @@
   </div>
 </div>
 <div class="card">
+  <h2>雲端同步（私人試算表）</h2>
+  <p class="hint" style="margin-top:0">啟用後，草稿與共通欄位會同步到私人試算表，換裝置填同一組設定即可拉回；照片上傳也經此後端轉發 meee。後端網址已預填，登入碼請自行填寫，只存在這台裝置的瀏覽器（localStorage），不會寫進程式碼；共用裝置請勿儲存登入碼。</p>
+  <label style="display:flex;align-items:center;gap:8px;font-size:14px"><input type="checkbox" id="syncEnabled" style="width:16px;height:16px"> 啟用草稿同步</label>
+  <label>後端網址（/exec）</label>
+  <input type="text" id="syncUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+  <label>登入碼</label>
+  <input type="password" id="syncCode" placeholder="填寫後端設定的登入碼" autocomplete="current-password">
+  <p class="copy-row">
+    <button class="btn small" id="saveSyncSettings" type="button">儲存同步設定</button>
+    <button class="btn ghost small" id="testSync" type="button">測試連線</button>
+    <button class="btn ghost small" id="syncNow" type="button">立即同步</button>
+  </p>
+  <p class="hint" id="syncStatus"></p>
+</div>
+<div class="card">
   <h2>備份 / 搬移（JSON）</h2>
-  <p class="hint" style="margin-top:0">草稿與共通欄位只存在這台裝置的瀏覽器（localStorage），不上傳伺服器。換裝置或備份時，先匯出 JSON 檔，再到另一台匯入。</p>
+  <p class="hint" style="margin-top:0">草稿與共通欄位存在這台裝置的瀏覽器（localStorage），啟用雲端同步時另存一份到私人試算表。JSON 匯出可作離線備份或搬移。</p>
   <p class="copy-row">
     <button class="btn small" id="exportJson" type="button">匯出 JSON（草稿 + 共通欄位）</button>
     <button class="btn ghost small" id="importJson" type="button">匯入 JSON…</button>
@@ -151,8 +166,9 @@
 </div>
 <script type="module">
 import { generatePost, buildWarnings, normalizeDefaults, applyDefaults, upsertDraft, duplicateDraft, deleteDraft } from "./generator.js";
-import { PHOTO_WARNING, validatePhotoFile, normalizePhotos, movePhoto, removePhoto } from "./photos.js";
+import { PHOTO_WARNING, validatePhotoFile, normalizePhotos, movePhoto, removePhoto, planReencode, uploadFileName, MAX_PHOTO_BYTES } from "./photos.js";
 import { buildExport, parseImport, applyImport } from "./backup.js";
+import { loadSyncSettings, saveSyncSettings, isSyncReady, isUploadReady, createSyncClient, mergeDrafts, mergeCommon, loadPendingDeletes, queuePendingDelete, clearPendingDeletes, DEFAULTS_UPDATED_KEY } from "./sync.js";
 const $ = id => document.getElementById(id);
 const DRAFTS_KEY = "sell-post-drafts", DEFAULTS_KEY = "sell-post-defaults", LEGACY_KEY = "sell-post-draft";
 const METHODS = ["面交", "自取", "7-11賣貨便", "郵寄", "宅急便", "皆可"];
@@ -217,7 +233,7 @@ function itemCard(item = {}){
   return card;
 }
 
-// --- 照片：貼直連 + 本機預覽（不上傳；meee 直連 CORS 不可行，見 photos.js） ---
+// --- 照片：經後端轉發上傳 meee（點選/拖放/Ctrl+V、多選）+ 手動貼直連 ---
 let activeCard = null;
 document.addEventListener("focusin", e => { const c = e.target.closest?.(".item"); if (c) activeCard = c; });
 document.addEventListener("click", e => { const c = e.target.closest?.(".item"); if (c) activeCard = c; });
@@ -234,10 +250,10 @@ document.addEventListener("paste", e => {
 function photoManager(card, item){
   card._photos = normalizePhotos(item.photos).map(p => ({ ...p, status: "直連已填入產出文", thumb: p.directUrl }));
   const wrap = document.createElement("div");
-  const label = document.createElement("label"); label.textContent = "實物照片（貼直連，自動填入產出文）";
+  const label = document.createElement("label"); label.textContent = "實物照片（上傳 meee，直連自動填入產出文）";
   const warn = document.createElement("div"); warn.className = "photo-warn"; warn.textContent = PHOTO_WARNING;
   const drop = document.createElement("div"); drop.className = "dropzone"; drop.tabIndex = 0;
-  drop.textContent = "本機預覽（不上傳）：點選挑照片、拖到這裡，或按 Ctrl+V 貼上；確認後自行上傳圖床再貼直連";
+  drop.textContent = "點選挑照片（可多選）、拖到這裡，或按 Ctrl+V 貼上，上傳後直連自動填入產出文";
   const file = document.createElement("input"); file.type = "file"; file.accept = "image/*"; file.multiple = true; file.hidden = true;
   drop.onclick = () => { activeCard = card; file.click(); };
   drop.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); file.click(); } };
@@ -288,6 +304,9 @@ function renderPhotoList(card){
       const a = document.createElement("a"); a.href = photo.pageUrl; a.target = "_blank"; a.rel = "noopener";
       a.textContent = "meee 頁面"; ops.append(a);
     }
+    if (photo.error && photo.file) {
+      ops.append(mkBtn("重試上傳", () => uploadOnePhoto(card, photo)));
+    }
     ops.append(
       mkBtn("上移", () => { card._photos = movePhoto(card._photos, index, -1); renderPhotoList(card); render(); }, index === 0),
       mkBtn("下移", () => { card._photos = movePhoto(card._photos, index, 1); renderPhotoList(card); render(); }, index === card._photos.length - 1),
@@ -299,15 +318,63 @@ function renderPhotoList(card){
   });
 }
 function handlePhotoFiles(card, files){
-  // 本機預覽 only：不上傳、不進 payload（payload 只收有 directUrl 的條目）。
-  for (const f of files.filter(f => f && (f.type.startsWith("image/") || validatePhotoFile(f).ok))) {
+  // 點選/拖放/Ctrl+V、多選：逐張上傳（依序，避免同時打爆後端）；縮圖先本機預覽。
+  const picked = files.filter(f => f && (f.type.startsWith("image/") || validatePhotoFile(f).ok));
+  const entries = picked.map(f => {
     const check = validatePhotoFile(f);
-    card._photos.push({ directUrl: "", pageUrl: "", name: f.name || "貼上的照片",
+    const entry = { directUrl: "", pageUrl: "", name: f.name || "貼上的照片", file: f,
       thumb: URL.createObjectURL(f),
-      status: check.ok ? "本機預覽（尚未貼直連，不會進產出文／草稿）" : "",
-      error: check.ok ? "" : check.error });
-  }
+      status: check.ok ? "等待上傳…" : "", error: check.ok ? "" : check.error };
+    card._photos.push(entry);
+    return entry;
+  });
   renderPhotoList(card);
+  (async () => { for (const e of entries) if (!e.error) await uploadOnePhoto(card, e); })();
+}
+// canvas 重編碼：移除 EXIF（定位等 metadata 不進輸出），長邊縮限，超限再降品質/尺寸。
+async function reencodePhoto(file){
+  let bitmap;
+  try { bitmap = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch { bitmap = await createImageBitmap(file); }
+  const plan = planReencode({ width: bitmap.width, height: bitmap.height, type: file.type });
+  let { width, height } = plan, quality = plan.quality;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const canvas = document.createElement("canvas");
+    canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (plan.contentType === "image/jpeg") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); }
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise(r => canvas.toBlob(r, plan.contentType, quality));
+    if (!blob) throw new Error("照片處理失敗，請換一張照片。");
+    if (blob.size <= MAX_PHOTO_BYTES) return { blob, contentType: plan.contentType };
+    if (plan.contentType === "image/jpeg" && quality > 0.5) quality -= 0.15;
+    else { width = Math.round(width * 0.75); height = Math.round(height * 0.75); }
+  }
+  throw new Error("照片太大，縮小後仍超過上傳上限，請換較小的照片。");
+}
+async function blobToBase64(blob){
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+async function uploadOnePhoto(card, photo){
+  photo.error = ""; photo.status = "上傳中…（移除 EXIF 後經後端轉發 meee）";
+  renderPhotoList(card);
+  try {
+    const settings = currentSyncSettings({ save: true });
+    if (!isUploadReady(settings)) throw new Error("請先在下方「雲端同步」填登入碼（後端網址已預填），再上傳照片。");
+    const { blob, contentType } = await reencodePhoto(photo.file);
+    const result = await createSyncClient(settings).uploadPhoto({
+      contentType, dataBase64: await blobToBase64(blob),
+      fileName: uploadFileName(photo.name, contentType),
+    });
+    photo.directUrl = result.directUrl; photo.pageUrl = result.pageUrl || "";
+    photo.status = "已上傳 meee，直連已填入產出文"; photo.file = null;
+  } catch (err) {
+    photo.error = err.message || "上傳失敗，請重試。"; photo.status = "";
+  }
+  renderPhotoList(card); render();
 }
 function payload(){
   return {
@@ -356,13 +423,17 @@ function render(){
   warnings.forEach(w => { const li = document.createElement("li"); li.textContent = w; $("warnList").appendChild(li); });
   $("warnBox").style.display = warnings.length ? "" : "none";
 }
-// 共通欄位自動記住（只存本機 localStorage）
+// 共通欄位自動記住（本機 localStorage；啟用同步時另推私人試算表）
 let defaultsTimer = null;
 function onCommonChange(){
   render();
   clearTimeout(defaultsTimer);
   defaultsTimer = setTimeout(() => {
-    localStorage.setItem(DEFAULTS_KEY, JSON.stringify(normalizeDefaults(payload().common)));
+    const common = normalizeDefaults(payload().common);
+    const updatedAt = new Date().toISOString();
+    localStorage.setItem(DEFAULTS_KEY, JSON.stringify(common));
+    localStorage.setItem(DEFAULTS_UPDATED_KEY, updatedAt);
+    pushCommon(common, updatedAt);
   }, 600);
 }
 ["region", "contactPtt", "contactFb", "other"].forEach(id => $(id).addEventListener("input", onCommonChange));
@@ -409,11 +480,17 @@ function refreshDraftList(){
     const mk = (text, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn ghost small"; b.textContent = text; b.onclick = fn; return b; };
     ops.append(
       mk("載入", () => { currentId = d.id; $("draftName").value = d.name ?? ""; fill(d.payload); window.scrollTo({ top: 0, behavior: "smooth" }); }),
-      mk("複製一份", () => { drafts = duplicateDraft(drafts, d.id); saveDrafts(); }),
+      mk("複製一份", () => {
+        const before = new Set(drafts.map(x => x.id));
+        drafts = duplicateDraft(drafts, d.id); saveDrafts();
+        const copy = drafts.find(x => !before.has(x.id));
+        if (copy) pushDraft(copy);
+      }),
       mk("刪除", () => {
         drafts = deleteDraft(drafts, d.id);
         if (currentId === d.id) currentId = null;
         saveDrafts();
+        pushDelete(d.id);
       }),
     );
     wrap.append(name, date, ops); box.appendChild(wrap);
@@ -424,6 +501,7 @@ $("saveDraft").onclick = () => {
   const name = $("draftName").value.trim() || p.items.find(i => i.name)?.name || "未命名草稿";
   const draft = { id: currentId ?? Date.now(), name, mode: p.mode, payload: p, updatedAt: new Date().toISOString() };
   drafts = upsertDraft(drafts, draft); currentId = draft.id; $("draftName").value = name; saveDrafts();
+  pushDraft(draft);
 };
 // --- 備份 / 搬移（JSON 匯出匯入） ---
 $("exportJson").onclick = () => {
@@ -453,15 +531,114 @@ $("importFile").onchange = async () => {
   drafts = result.drafts; currentId = null; $("draftName").value = "";
   saveDrafts();
   localStorage.setItem(DEFAULTS_KEY, JSON.stringify(result.common));
+  const importedAt = new Date().toISOString();
+  localStorage.setItem(DEFAULTS_UPDATED_KEY, importedAt);
   fill({ ...payload(), common: result.common });
+  pushImported(mode, result.common, importedAt);
   $("backupStatus").textContent = mode === "overwrite"
     ? `已覆蓋匯入 ${result.added} 份草稿 + 共通欄位。`
     : `合併完成：新增 ${result.added}、更新 ${result.updated}、略過較舊或相同 ${result.skipped}，共 ${drafts.length} 份草稿。`;
 };
+// --- 雲端同步（私人試算表）：設定存 localStorage，登入碼不寫死 ---
+function syncStatus(msg){ $("syncStatus").textContent = msg; }
+function currentSyncSettings({ save = false } = {}){
+  const settings = { enabled: $("syncEnabled").checked, url: $("syncUrl").value, code: $("syncCode").value };
+  return save ? saveSyncSettings(localStorage, settings) : settings;
+}
+function fillSyncSettings(){
+  const s = loadSyncSettings(localStorage);
+  $("syncEnabled").checked = s.enabled; $("syncUrl").value = s.url; $("syncCode").value = s.code;
+  if (isSyncReady(s)) syncStatus("已啟用同步，開啟頁面時自動同步一次。");
+  else if (s.code) syncStatus("登入碼已儲存（照片可上傳）；勾選啟用並儲存即可同步草稿。");
+  else syncStatus("尚未填登入碼：填寫後儲存，即可同步草稿與上傳照片。");
+}
+let syncing = false;
+async function syncNow(){
+  const settings = currentSyncSettings({ save: true });
+  if (!isSyncReady(settings)) { syncStatus("請先勾選啟用、確認後端網址並填登入碼，再儲存同步設定。"); return; }
+  if (syncing) return;
+  syncing = true; syncStatus("同步中…");
+  try {
+    const client = createSyncClient(settings);
+    // 先推待刪，避免已刪草稿被雲端版拉回來
+    const pending = loadPendingDeletes(localStorage);
+    for (const id of pending) await client.deleteDraft(id);
+    if (pending.length) clearPendingDeletes(localStorage, pending);
+    const [remoteDrafts, remoteSettings] = await Promise.all([client.listDrafts(), client.getSettings()]);
+    const merged = mergeDrafts(drafts, remoteDrafts);
+    drafts = merged.drafts; saveDrafts();
+    for (const d of merged.toPush) await client.saveDraft(d);
+    const localCommon = load(DEFAULTS_KEY, null) ?? normalizeDefaults(payload().common);
+    const commonMerged = mergeCommon(localCommon, localStorage.getItem(DEFAULTS_UPDATED_KEY) ?? "", remoteSettings);
+    if (commonMerged.action === "pull") {
+      localStorage.setItem(DEFAULTS_KEY, JSON.stringify(commonMerged.common));
+      localStorage.setItem(DEFAULTS_UPDATED_KEY, commonMerged.updatedAt);
+      fill({ ...payload(), common: commonMerged.common });
+    } else if (commonMerged.action === "push") {
+      const updatedAt = commonMerged.updatedAt || new Date().toISOString();
+      localStorage.setItem(DEFAULTS_UPDATED_KEY, updatedAt);
+      await client.saveSettings(commonMerged.common, updatedAt);
+    }
+    syncStatus(`同步完成 ${new Date().toLocaleTimeString()}：共 ${drafts.length} 份草稿（拉回 ${merged.pulled}、推上 ${merged.toPush.length}）。`);
+  } catch (err) {
+    syncStatus(`同步失敗：${err.message}（本機草稿不受影響）`);
+  } finally { syncing = false; }
+}
+async function pushDraft(draft){
+  const settings = loadSyncSettings(localStorage);
+  if (!isSyncReady(settings)) return;
+  try { await createSyncClient(settings).saveDraft(draft); syncStatus(`草稿已同步 ${new Date().toLocaleTimeString()}。`); }
+  catch (err) { syncStatus(`草稿同步失敗：${err.message}（本機已儲存，下次同步會再推）`); }
+}
+async function pushDelete(id){
+  const settings = loadSyncSettings(localStorage);
+  if (!isSyncReady(settings)) { queuePendingDelete(localStorage, id); return; }
+  try { await createSyncClient(settings).deleteDraft(id); }
+  catch { queuePendingDelete(localStorage, id); syncStatus("雲端刪除失敗，已記入待刪，下次同步會再刪。"); }
+}
+async function pushCommon(common, updatedAt){
+  const settings = loadSyncSettings(localStorage);
+  if (!isSyncReady(settings)) return;
+  try { await createSyncClient(settings).saveSettings(common, updatedAt); }
+  catch (err) { syncStatus(`共通欄位同步失敗：${err.message}`); }
+}
+async function pushImported(mode, common, updatedAt){
+  const settings = loadSyncSettings(localStorage);
+  if (!isSyncReady(settings)) return;
+  try {
+    const client = createSyncClient(settings);
+    if (mode === "overwrite") {
+      const localIds = new Set(drafts.map(d => String(d.id)));
+      for (const remote of await client.listDrafts())
+        if (!localIds.has(String(remote.id))) await client.deleteDraft(remote.id);
+    }
+    for (const d of drafts) await client.saveDraft(d);
+    await client.saveSettings(common, updatedAt);
+    syncStatus(`匯入內容已同步到雲端 ${new Date().toLocaleTimeString()}。`);
+  } catch (err) { syncStatus(`匯入後同步失敗：${err.message}（本機匯入已完成）`); }
+}
+$("saveSyncSettings").onclick = () => {
+  const settings = currentSyncSettings({ save: true });
+  if (settings.enabled && !settings.code) { syncStatus("已儲存，但尚未填登入碼，同步未啟用。"); return; }
+  syncStatus(isSyncReady(settings) ? "同步設定已儲存，開始同步…" : "同步設定已儲存。");
+  if (isSyncReady(settings)) syncNow();
+};
+$("testSync").onclick = async () => {
+  const settings = currentSyncSettings({ save: true });
+  if (!settings.code) { syncStatus("請先填登入碼再測試連線。"); return; }
+  syncStatus("測試連線中…");
+  try {
+    const r = await createSyncClient(settings).ping();
+    syncStatus(`連線成功，後端版本 ${r.version ?? "（未回報）"}。`);
+  } catch (err) { syncStatus(`連線失敗：${err.message}`); }
+};
+$("syncNow").onclick = syncNow;
 // init：帶入自動記住的共通欄位
 const SPACE_DEFAULTS = { region: "台南永康", methods: ["面交", "7-11賣貨便"], contactPtt: "站內信", contactFb: "私訊", negotiable: "", other: "" };
 fill(applyDefaults({ mode: "sell", items: [{}], common: {} }, load(DEFAULTS_KEY, SPACE_DEFAULTS)));
 refreshDraftList();
+fillSyncSettings();
+if (isSyncReady(loadSyncSettings(localStorage))) syncNow();
 </script>
 </body>
 </html>

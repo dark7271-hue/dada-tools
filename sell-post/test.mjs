@@ -127,16 +127,24 @@ eq(fbEmpty.title, "【徵】（未填零件名稱）", "fb empty title");
 has(fbEmpty.body, "零件：（未填零件名稱）", "fb empty body");
 console.log(`PASS ui alignment, total ${n} assertions`);
 
-// --- photos.js: 貼直連 + 本機預覽（不上傳）純邏輯 ---
-import { PHOTO_WARNING, validatePhotoFile, meeePageUrl, normalizePhotos, movePhoto, removePhoto } from "./photos.js";
-has(PHOTO_WARNING, "本工具不直接上傳照片", "warning no upload");
-has(PHOTO_WARNING, "貼到下方", "warning paste direct link");
+// --- photos.js: 上傳 meee（經後端轉發）純邏輯 ---
+import { PHOTO_WARNING, validatePhotoFile, meeePageUrl, normalizePhotos, movePhoto, removePhoto, planReencode, uploadFileName, MAX_PHOTO_BYTES } from "./photos.js";
+has(PHOTO_WARNING, "上傳到 meee 圖床", "warning meee upload");
 has(PHOTO_WARNING, "任何人有連結都能看", "warning public link");
-has(PHOTO_WARNING, "只供預覽、不會上傳", "warning local preview only");
-has(PHOTO_WARNING, "不會移除 EXIF", "warning exif not stripped");
+has(PHOTO_WARNING, "移除 EXIF", "warning exif stripped");
+has(PHOTO_WARNING, "不會刪除圖床上的圖片", "warning remove is link only");
 eq(validatePhotoFile({ type: "image/jpeg", size: 100 }).ok, true, "jpeg ok");
 eq(validatePhotoFile({ type: "image/svg+xml", size: 100 }).ok, false, "svg rejected");
-eq(validatePhotoFile({ type: "image/png", size: 100 * 1024 * 1024 }).ok, true, "preview no size cap");
+eq(validatePhotoFile({ type: "image/png", size: 31 * 1024 * 1024 }).ok, false, "source size cap");
+eq(MAX_PHOTO_BYTES, 8 * 1024 * 1024, "reencoded cap 8mb");
+const planBig = planReencode({ width: 5120, height: 2560, type: "image/jpeg" });
+eq(planBig.width, 2560, "plan scales long edge"); eq(planBig.height, 1280, "plan keeps ratio");
+eq(planBig.contentType, "image/jpeg", "plan jpeg");
+const planPng = planReencode({ width: 800, height: 600, type: "image/png" });
+eq(planPng.width, 800, "plan no upscale"); eq(planPng.contentType, "image/png", "plan png kept");
+eq(planReencode({ width: 100, height: 100, type: "image/gif" }).contentType, "image/jpeg", "gif first frame jpeg");
+eq(uploadFileName("我的 照片.HEIC", "image/jpeg"), "_.jpg", "upload name sanitized");
+eq(uploadFileName("photo-1.png", "image/png"), "photo-1.png", "upload name png");
 eq(meeePageUrl("https://i.meee.com.tw/AbC123.jpg"), "https://meee.com.tw/AbC123", "page url derived");
 eq(meeePageUrl("https://example.com/a.jpg"), "", "non-meee no page url");
 eq(normalizePhotos(["https://i.meee.com.tw/X1.png", { directUrl: "https://i.meee.com.tw/Y2.jpg", pageUrl: "https://meee.com.tw/Y2" }, ""])[0].pageUrl, "https://meee.com.tw/X1", "normalize string photo");
@@ -194,14 +202,78 @@ const dup = applyImport({ drafts: [], common: {} },
 eq(new Set(dup.drafts.map(d => d.id)).size, 2, "duplicate ids deduped");
 console.log(`PASS backup, total ${n} assertions`);
 
-// --- index.html 靜態檢查：無試算表同步 UI / sync.js 依賴 / 後端上傳 ---
+// --- sync.js: 設定/合併/客戶端（mock fetch，不連真實後端） ---
+import { DEFAULT_BACKEND_URL, normalizeSyncSettings, isSyncReady, isUploadReady, isValidBackendUrl, loadSyncSettings, saveSyncSettings, createSyncClient, mergeDrafts, mergeCommon, loadPendingDeletes, queuePendingDelete, clearPendingDeletes } from "./sync.js";
+{
+  assert.ok(isValidBackendUrl(DEFAULT_BACKEND_URL), "prefilled exec url valid"); n++;
+  has(DEFAULT_BACKEND_URL, "script.google.com/macros/s/", "prefilled backend url");
+  eq(normalizeSyncSettings(null).url, DEFAULT_BACKEND_URL, "url prefilled by default");
+  eq(normalizeSyncSettings(null).code, "", "code never hardcoded");
+  eq(isSyncReady({ enabled: true, url: DEFAULT_BACKEND_URL, code: "" }), false, "sync needs code");
+  eq(isSyncReady({ enabled: true, url: DEFAULT_BACKEND_URL, code: "x" }), true, "sync ready");
+  eq(isUploadReady({ enabled: false, url: DEFAULT_BACKEND_URL, code: "x" }), true, "upload needs code only");
+  eq(isValidBackendUrl("https://example.com/exec"), false, "non-apps-script url rejected");
+}
+const fakeStorage = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) }; };
+{
+  const st = fakeStorage();
+  saveSyncSettings(st, { enabled: true, url: "", code: " user-filled " });
+  eq(loadSyncSettings(st).code, "user-filled", "code stored in localStorage only");
+  eq(loadSyncSettings(st).url, DEFAULT_BACKEND_URL, "empty url falls back to prefilled");
+  queuePendingDelete(st, 5); queuePendingDelete(st, 5); queuePendingDelete(st, 6);
+  eq(loadPendingDeletes(st).length, 2, "pending deletes deduped");
+  clearPendingDeletes(st, [5]);
+  eq(loadPendingDeletes(st).join(","), "6", "pending deletes cleared");
+}
+{
+  const local = [{ id: 1, updatedAt: "2026-12-26T10:00:00Z" }, { id: 2, updatedAt: "2026-12-26T12:00:00Z" }, { id: 3, updatedAt: "2026-12-26T10:00:00Z" }];
+  const remote = [{ id: 1, updatedAt: "2026-12-26T11:00:00Z" }, { id: 2, updatedAt: "2026-12-26T11:00:00Z" }, { id: 4, updatedAt: "2026-12-26T11:00:00Z" }];
+  const m = mergeDrafts(local, remote);
+  eq(m.drafts.length, 4, "merge union");
+  eq(m.pulled, 2, "pulled newer+new remote");
+  eq(m.toPush.map(d => d.id).join(","), "2,3", "push local newer+local only");
+  eq(m.drafts.find(d => d.id === 1).updatedAt, "2026-12-26T11:00:00Z", "remote newer wins");
+  const pull = mergeCommon({ region: "本機" }, "2026-12-26T10:00:00Z", { common: { region: "雲端" }, common_updated_at: "2026-12-26T11:00:00Z" });
+  eq(pull.action, "pull", "common pull newer remote"); eq(pull.common.region, "雲端", "common pulled value");
+  eq(mergeCommon({ region: "本機" }, "2026-12-26T12:00:00Z", { common: { region: "雲端" }, common_updated_at: "2026-12-26T11:00:00Z" }).action, "push", "common push newer local");
+  eq(mergeCommon({ region: "本機" }, "", {}).action, "push", "common push when remote empty");
+}
+{
+  const calls = [];
+  const client = createSyncClient({ url: DEFAULT_BACKEND_URL, code: "test-code", fetchImpl: async (url, opts) => {
+    calls.push({ url, opts });
+    const body = JSON.parse(opts.body);
+    const reply = body.action === "uploadPhoto"
+      ? { ok: true, version: "sell-post-sheets-v2", directUrl: "https://i.meee.com.tw/Z9.jpg", pageUrl: "https://meee.com.tw/Z9" }
+      : body.action === "listDrafts" ? { ok: true, drafts: [{ id: 1 }] }
+      : { ok: true, version: "sell-post-sheets-v2" };
+    return { text: async () => JSON.stringify(reply) };
+  }});
+  eq((await client.ping()).version, "sell-post-sheets-v2", "client ping");
+  eq((await client.listDrafts()).length, 1, "client listDrafts");
+  const up = await client.uploadPhoto({ contentType: "image/jpeg", dataBase64: "AAAA", fileName: "a.jpg" });
+  eq(up.directUrl, "https://i.meee.com.tw/Z9.jpg", "client uploadPhoto directUrl");
+  const upBody = JSON.parse(calls.at(-1).opts.body);
+  eq(upBody.action, "uploadPhoto", "uploadPhoto action"); eq(upBody.content_type, "image/jpeg", "uploadPhoto content_type");
+  eq(upBody.data_base64, "AAAA", "uploadPhoto base64");
+  assert.ok(calls.every(c => c.opts.method === "POST" && c.opts.headers["Content-Type"].startsWith("text/plain")), "simple request avoids preflight"); n++;
+  assert.ok(calls.every(c => !c.url.includes("test-code")), "code never in url"); n++;
+  const bad = createSyncClient({ url: DEFAULT_BACKEND_URL, code: "wrong", fetchImpl: async () => ({ text: async () => JSON.stringify({ ok: false, error: "unauthorized" }) }) });
+  await assert.rejects(() => bad.ping(), /登入碼不正確/); n++;
+  const notJson = createSyncClient({ url: DEFAULT_BACKEND_URL, code: "x", fetchImpl: async () => ({ text: async () => "<html>login</html>" }) });
+  await assert.rejects(() => notJson.ping(), /不是 JSON/); n++;
+}
+console.log(`PASS sync, total ${n} assertions`);
+
+// --- index.html 靜態檢查：全功能版（同步 UI + 照片上傳 + 匯出匯入保留） ---
 import { readFileSync, existsSync } from "node:fs";
 const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
-for (const banned of ["sync.js", "syncEnabled", "syncUrl", "syncCode", "雲端同步", "uploadOnePhoto", "reencodePhoto", "script.google.com"]) {
-  assert.ok(!html.includes(banned), `index.html must not contain ${banned}`); n++;
-}
-for (const needed of ["exportJson", "importJson", "importFile", "backup.js", "本機預覽（不上傳）", "貼上照片直連"]) {
+for (const needed of ["sync.js", "syncEnabled", "syncUrl", "syncCode", "雲端同步", "立即同步", "測試連線",
+                      "uploadOnePhoto", "reencodePhoto", "createImageBitmap", "重試上傳",
+                      "exportJson", "importJson", "importFile", "backup.js", "貼上照片直連", "Ctrl+V"]) {
   assert.ok(html.includes(needed), `index.html must contain ${needed}`); n++;
 }
-assert.ok(!existsSync(new URL("./sync.js", import.meta.url)), "sync.js removed"); n++;
+assert.ok(existsSync(new URL("./sync.js", import.meta.url)), "sync.js restored"); n++;
+const syncSrc = readFileSync(new URL("./sync.js", import.meta.url), "utf8");
+assert.ok(syncSrc.includes(DEFAULT_BACKEND_URL), "sync.js prefills exec url"); n++;
 console.log(`PASS static checks, total ${n} assertions`);
