@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>阿肥的（寵物用品價格追蹤）</title>
+<style>
+  :root{--bg:#fff6ea;--card:#fffdf8;--ink:#3d2412;--muted:#8a6a4f;--accent:#c75b12;
+    --accent-ink:#fff;--line:#ecd9bf;--good:#1e7a34;--good-bg:#e6f5e9;--warn-bg:#fff0d6}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;
+    padding:16px 14px calc(28px + env(safe-area-inset-bottom))}
+  main{max-width:860px;margin:0 auto}
+  h1{font-size:1.45rem;margin:4px 0 2px}
+  .sub{color:var(--muted);margin:0 0 14px;font-size:.92rem}
+  section{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:14px;margin-bottom:14px}
+  h2{font-size:1.05rem;margin:0 0 10px}
+  form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+  label{font-size:.85rem;color:var(--muted);display:flex;flex-direction:column;gap:4px}
+  input{font:inherit;color:var(--ink);background:#fff;border:1px solid var(--line);
+    border-radius:9px;padding:9px 10px;width:100%}
+  input:focus{outline:2px solid var(--accent);outline-offset:1px}
+  button{font:inherit;cursor:pointer;border-radius:9px;padding:9px 14px;
+    border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);font-weight:600}
+  button.ghost{background:transparent;color:var(--accent)}
+  button.small{padding:5px 10px;font-size:.85rem}
+  button.danger{background:transparent;border-color:#b3261e;color:#b3261e}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .card{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px;background:#fff}
+  .card h3{margin:0;font-size:1.05rem}
+  .meta{color:var(--muted);font-size:.88rem;margin:4px 0}
+  .badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:.8rem;font-weight:700}
+  .badge.low{background:var(--good-bg);color:var(--good)}
+  .badge.target{background:var(--warn-bg);color:#8a5300}
+  .prices{font-size:.95rem;margin:6px 0}
+  table{width:100%;border-collapse:collapse;font-size:.9rem;margin:8px 0}
+  th,td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line)}
+  .empty{color:var(--muted);text-align:center;padding:18px 0}
+  #msg{min-height:1.3em;color:#b3261e;font-weight:600;margin:0 0 10px}
+  .price-form{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <h1>阿肥的（寵物用品價格追蹤）</h1>
+  <p class="sub">獨立版：資料只存在這台裝置的瀏覽器（localStorage），不連任何伺服器。首次開啟的【範例】為虛構資料，可直接刪除。</p>
+  <p id="msg" role="alert"></p>
+
+  <section>
+    <h2 id="form-title">新增項目</h2>
+    <form class="grid" id="item-form">
+      <label>名稱（必填）<input id="f-name" required placeholder="例：某品牌貓飼料"></label>
+      <label>規格<input id="f-spec" placeholder="例：2kg"></label>
+      <label>搜尋關鍵字<input id="f-keywords" placeholder="查價時用的關鍵字"></label>
+      <label>克數（g，選填）<input id="f-grams" type="number" min="0" step="any" inputmode="decimal"></label>
+      <label>目標價（元，選填）<input id="f-target" type="number" min="0" step="any" inputmode="decimal"></label>
+      <div class="row" style="align-self:end">
+        <button type="submit" id="submit-btn">新增</button>
+        <button type="button" class="ghost" id="cancel-edit" hidden>取消編輯</button>
+      </div>
+    </form>
+  </section>
+
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">追蹤項目</h2>
+      <button type="button" class="ghost small" id="clear-all">清除全部資料</button>
+    </div>
+    <div id="list" style="margin-top:12px"></div>
+  </section>
+</main>
+<script src="core.js"></script>
+<script>
+(function () {
+  'use strict';
+  var C = window.AfeiCore;
+  var state = C.load(window.localStorage);
+  if (!state) { state = C.seedExample(); persist(); }
+  var editingId = null;
+  var msg = document.getElementById('msg');
+  var list = document.getElementById('list');
+
+  function persist() { C.save(window.localStorage, state); }
+  function fail(e) { msg.textContent = e.message || String(e); }
+  function ok() { msg.textContent = ''; }
+  function fmt(n) { return n === null || n === undefined ? '—' : 'NT$' + Number(n).toLocaleString('zh-TW'); }
+  function esc(s) { return C.escapeHtml(s); }
+
+  function render() {
+    if (!state.items.length) {
+      list.innerHTML = '<p class="empty">目前沒有項目，用上方表單新增第一個吧。</p>';
+      return;
+    }
+    list.innerHTML = state.items.map(function (item) {
+      var s = C.summarize(state, item.id);
+      var badges = '';
+      if (s.isLatestLowest) badges += ' <span class="badge low">目前為歷史最低價</span>';
+      if (s.reachedTarget) badges += ' <span class="badge target">已達目標價</span>';
+      var meta = [item.spec, item.keywords ? '關鍵字：' + item.keywords : '',
+        item.grams ? item.grams + 'g' : '', item.targetPrice ? '目標 ' + fmt(item.targetPrice) : '']
+        .filter(Boolean).join('｜');
+      var prices = s.latest
+        ? '最新 ' + fmt(s.latest.price) + '（' + esc(s.latest.date) + (s.latest.store ? '・' + esc(s.latest.store) : '') + '）'
+          + '　最低 ' + fmt(s.lowest.price) + '（' + esc(s.lowest.date) + '）'
+          + (s.pricePerGram ? '　每克 NT$' + s.pricePerGram.toFixed(3) : '')
+        : '尚無價格紀錄';
+      var rows = C.historyOf(state, item.id).map(function (h) {
+        var isLow = s.lowest && h.id === s.lowest.id;
+        return '<tr><td>' + esc(h.date) + '</td><td>' + fmt(h.price) +
+          (isLow ? ' <span class="badge low">最低</span>' : '') + '</td><td>' + esc(h.store) +
+          '</td><td>' + esc(h.note) + '</td>' +
+          '<td><button type="button" class="ghost small" data-del-price="' + esc(h.id) + '">刪除</button></td></tr>';
+      }).join('');
+      var history = rows
+        ? '<table><thead><tr><th>日期</th><th>價格</th><th>商店</th><th>備註</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+        : '';
+      return '<article class="card"><div class="row" style="justify-content:space-between">' +
+        '<h3>' + esc(item.name) + badges + '</h3><div class="row">' +
+        '<button type="button" class="ghost small" data-edit="' + esc(item.id) + '">編輯</button>' +
+        '<button type="button" class="danger small" data-del-item="' + esc(item.id) + '">刪除項目</button></div></div>' +
+        (meta ? '<p class="meta">' + esc(meta) + '</p>' : '') +
+        '<p class="prices">' + prices + '</p>' + history +
+        '<form class="grid price-form" data-price-form="' + esc(item.id) + '">' +
+        '<label>價格（元）<input name="price" type="number" min="0" step="any" required inputmode="decimal"></label>' +
+        '<label>商店<input name="store" placeholder="選填"></label>' +
+        '<label>日期<input name="date" type="date" value="' + C.todayStr() + '"></label>' +
+        '<label>備註<input name="note" placeholder="選填"></label>' +
+        '<div style="align-self:end"><button type="submit" class="small">記錄價格</button></div></form></article>';
+    }).join('');
+  }
+
+  function resetForm() {
+    editingId = null;
+    document.getElementById('item-form').reset();
+    document.getElementById('form-title').textContent = '新增項目';
+    document.getElementById('submit-btn').textContent = '新增';
+    document.getElementById('cancel-edit').hidden = true;
+  }
+
+  document.getElementById('item-form').addEventListener('submit', function (ev) {
+    ev.preventDefault(); ok();
+    var input = {
+      name: document.getElementById('f-name').value,
+      spec: document.getElementById('f-spec').value,
+      keywords: document.getElementById('f-keywords').value,
+      grams: document.getElementById('f-grams').value,
+      targetPrice: document.getElementById('f-target').value
+    };
+    try {
+      if (editingId) C.editItem(state, editingId, input); else C.addItem(state, input);
+      persist(); resetForm(); render();
+    } catch (e) { fail(e); }
+  });
+  document.getElementById('cancel-edit').addEventListener('click', resetForm);
+  document.getElementById('clear-all').addEventListener('click', function () {
+    if (!window.confirm('確定清除全部項目與價格歷史？此動作無法復原。')) return;
+    state = C.createState(); persist(); resetForm(); render();
+  });
+
+  list.addEventListener('click', function (ev) {
+    var btn = ev.target.closest('button'); if (!btn) return; ok();
+    try {
+      if (btn.dataset.edit) {
+        var item = C.findItem(state, btn.dataset.edit); if (!item) return;
+        editingId = item.id;
+        document.getElementById('f-name').value = item.name;
+        document.getElementById('f-spec').value = item.spec;
+        document.getElementById('f-keywords').value = item.keywords;
+        document.getElementById('f-grams').value = item.grams === null ? '' : item.grams;
+        document.getElementById('f-target').value = item.targetPrice === null ? '' : item.targetPrice;
+        document.getElementById('form-title').textContent = '編輯項目';
+        document.getElementById('submit-btn').textContent = '儲存';
+        document.getElementById('cancel-edit').hidden = false;
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (btn.dataset.delItem) {
+        var it = C.findItem(state, btn.dataset.delItem);
+        if (!window.confirm('刪除「' + (it ? it.name : '') + '」與其全部價格歷史？')) return;
+        C.deleteItem(state, btn.dataset.delItem);
+        if (editingId === btn.dataset.delItem) resetForm();
+        persist(); render();
+      } else if (btn.dataset.delPrice) {
+        C.deletePrice(state, btn.dataset.delPrice); persist(); render();
+      }
+    } catch (e) { fail(e); }
+  });
+  list.addEventListener('submit', function (ev) {
+    var form = ev.target.closest('[data-price-form]'); if (!form) return;
+    ev.preventDefault(); ok();
+    var fd = new FormData(form);
+    try {
+      C.addPrice(state, form.dataset.priceForm, {
+        price: fd.get('price'), store: fd.get('store'), date: fd.get('date'), note: fd.get('note')
+      });
+      persist(); render();
+    } catch (e) { fail(e); }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

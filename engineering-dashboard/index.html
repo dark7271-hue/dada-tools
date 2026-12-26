@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>工程總控（獨立版）</title>
+<style>
+  :root{
+    --bg:#fff7ed; --surface:#fffdf9; --surface2:#ffedd5;
+    --text:#431407; --muted:#9a3412; --border:#fed7aa;
+    --accent:#c2410c; --accent2:#ea580c; --on-accent:#fff7ed;
+    --ok:#3f6212; --warn:#a16207; --bad:#b91c1c;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;
+    line-height:1.55;
+    padding-bottom:calc(24px + env(safe-area-inset-bottom));
+  }
+  header{
+    background:linear-gradient(135deg,#7c2d12,#c2410c);
+    color:#fff7ed; padding:22px 18px 18px;
+  }
+  header h1{margin:0 0 4px; font-size:1.45rem}
+  header p{margin:0; opacity:.92; font-size:.92rem}
+  main{max-width:1080px; margin:0 auto; padding:16px}
+  .stats{display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:14px}
+  .stat{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px}
+  .stat b{display:block; font-size:1.5rem; color:var(--accent)}
+  .stat span{color:var(--muted); font-size:.88rem}
+  .panel{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px; margin-bottom:14px}
+  .toolbar{display:grid; grid-template-columns:2fr 1fr 1fr 1fr; gap:10px}
+  @media (max-width:720px){ .toolbar{grid-template-columns:1fr 1fr} }
+  label{font-size:.86rem; color:var(--muted); display:block; margin-bottom:4px}
+  input,select,textarea{
+    width:100%; padding:10px; border:1px solid var(--border); border-radius:10px;
+    background:#fff; color:var(--text); font:inherit;
+  }
+  input:focus,select:focus,textarea:focus{outline:2px solid var(--accent2); outline-offset:1px}
+  .actions{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px}
+  button,.file-btn{
+    appearance:none; border:1px solid var(--accent); border-radius:10px;
+    background:var(--accent); color:var(--on-accent);
+    padding:10px 16px; font:inherit; cursor:pointer; min-height:44px;
+    display:inline-flex; align-items:center;
+  }
+  button.secondary,.file-btn{background:var(--surface2); color:var(--accent)}
+  button.danger{background:#fff; color:var(--bad); border-color:var(--bad)}
+  button:active,.file-btn:active{transform:translateY(1px)}
+  #msg{margin-top:10px; font-size:.92rem; min-height:1.4em}
+  #msg.error{color:var(--bad)} #msg.ok{color:var(--ok)}
+  .grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(290px,1fr)); gap:12px}
+  .card{background:var(--surface); border:1px solid var(--border); border-radius:var(--radius); padding:14px; display:flex; flex-direction:column; gap:8px}
+  .card h2{margin:0; font-size:1.05rem}
+  .card p{margin:0; color:#7c2d12; font-size:.93rem}
+  .meta{font-size:.85rem; color:var(--muted); word-break:break-all}
+  .badges{display:flex; flex-wrap:wrap; gap:6px}
+  .badge{font-size:.8rem; padding:2px 9px; border-radius:999px; border:1px solid var(--border); background:var(--surface2); color:var(--accent)}
+  .badge.ok{color:var(--ok)} .badge.warn{color:var(--warn)} .badge.bad{color:var(--bad)}
+  .card .row{display:flex; gap:8px; margin-top:auto}
+  .card .row button{flex:1; justify-content:center; padding:8px}
+  .empty{text-align:center; color:var(--muted); padding:36px 12px}
+  form .fields{display:grid; grid-template-columns:1fr 1fr; gap:10px}
+  @media (max-width:720px){ form .fields{grid-template-columns:1fr} }
+  .wide{grid-column:1/-1}
+  [hidden]{display:none !important}
+  footer{max-width:1080px; margin:0 auto; padding:0 16px; color:var(--muted); font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+  <h1>工程總控（獨立版）</h1>
+  <p>純 HTML／JS、無伺服器、無外部相依。內建為虛構範例資料，編輯結果存在本機瀏覽器（localStorage），可匯入／匯出 JSON 搬移。</p>
+</header>
+
+<main>
+  <section class="stats" id="stats" aria-label="統計"></section>
+
+  <section class="panel" aria-label="搜尋與篩選">
+    <div class="toolbar">
+      <div>
+        <label for="q">搜尋（名稱／說明／標籤／路徑）</label>
+        <input id="q" type="search" placeholder="輸入關鍵字…" autocomplete="off">
+      </div>
+      <div>
+        <label for="f-status">狀態</label>
+        <select id="f-status"></select>
+      </div>
+      <div>
+        <label for="f-git">Git 化</label>
+        <select id="f-git"></select>
+      </div>
+      <div>
+        <label for="f-backup">備份</label>
+        <select id="f-backup"></select>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="button" id="btn-add">＋ 新增專案</button>
+      <label class="file-btn" for="file-import">匯入 JSON</label>
+      <input id="file-import" type="file" accept=".json,application/json" hidden>
+      <button type="button" class="secondary" id="btn-export">匯出 JSON</button>
+      <button type="button" class="secondary" id="btn-reset">還原範例資料</button>
+    </div>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="panel" id="editor" hidden aria-label="編輯專案">
+    <h2 id="editor-title" style="margin-top:0">新增專案</h2>
+    <form id="form">
+      <div class="fields">
+        <div>
+          <label for="e-id">id（英文小寫、連字號；留空自動產生）</label>
+          <input id="e-id" autocomplete="off">
+        </div>
+        <div>
+          <label for="e-name">名稱 *</label>
+          <input id="e-name" required autocomplete="off">
+        </div>
+        <div class="wide">
+          <label for="e-desc">說明</label>
+          <textarea id="e-desc" rows="2"></textarea>
+        </div>
+        <div>
+          <label for="e-status">狀態</label>
+          <select id="e-status"></select>
+        </div>
+        <div>
+          <label for="e-git">Git 化</label>
+          <select id="e-git"></select>
+        </div>
+        <div>
+          <label for="e-backup">備份</label>
+          <select id="e-backup"></select>
+        </div>
+        <div>
+          <label for="e-updated">更新日期（YYYY-MM-DD）</label>
+          <input id="e-updated" placeholder="2026-01-01" autocomplete="off">
+        </div>
+        <div>
+          <label for="e-path">路徑（通用範例，如 apps/example）</label>
+          <input id="e-path" autocomplete="off">
+        </div>
+        <div>
+          <label for="e-tags">標籤（逗號分隔）</label>
+          <input id="e-tags" autocomplete="off">
+        </div>
+      </div>
+      <div class="actions">
+        <button type="submit">儲存</button>
+        <button type="button" class="secondary" id="btn-cancel">取消</button>
+      </div>
+    </form>
+  </section>
+
+  <p id="count" class="meta" style="margin:0 2px 10px"></p>
+  <section class="grid" id="list" aria-label="專案清單"></section>
+  <div class="empty" id="empty" hidden>沒有符合條件的專案，調整搜尋或篩選試試。</div>
+</main>
+
+<footer>
+  資料只存在這台裝置的瀏覽器 localStorage，不會上傳。換裝置或備份時請用「匯出 JSON」，再到另一邊「匯入 JSON」。請勿把密碼、登入碼或金鑰寫進專案欄位。
+</footer>
+
+<script src="core.js"></script>
+<script>
+(function () {
+  "use strict";
+  var Core = window.EngineeringDashboardCore;
+  var STORAGE_KEY = "engineering-dashboard-cross-ai-v1";
+  var esc = Core.escapeHtml;
+
+  function $(id) { return document.getElementById(id); }
+
+  function loadProjects() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return Core.parseDataset(raw);
+    } catch (err) { /* 壞資料退回範例 */ }
+    return Core.SAMPLE_PROJECTS.slice();
+  }
+
+  var projects = loadProjects();
+  var editingId = null;
+
+  function save() {
+    try {
+      localStorage.setItem(STORAGE_KEY, Core.serializeDataset(projects, new Date().toISOString()));
+    } catch (err) {
+      showMsg("儲存到 localStorage 失敗：" + err.message, true);
+    }
+  }
+
+  function showMsg(text, isError) {
+    var el = $("msg");
+    el.textContent = text || "";
+    el.className = text ? (isError ? "error" : "ok") : "";
+  }
+
+  function fillSelect(el, values, labels, withAll) {
+    el.innerHTML = "";
+    if (withAll) {
+      var all = document.createElement("option");
+      all.value = "all"; all.textContent = "全部";
+      el.appendChild(all);
+    }
+    values.forEach(function (v) {
+      var opt = document.createElement("option");
+      opt.value = v; opt.textContent = labels[v];
+      el.appendChild(opt);
+    });
+  }
+
+  fillSelect($("f-status"), Core.STATUSES, Core.STATUS_LABELS, true);
+  fillSelect($("f-git"), Core.GIT_STATES, Core.GIT_LABELS, true);
+  fillSelect($("f-backup"), Core.BACKUP_STATES, Core.BACKUP_LABELS, true);
+  fillSelect($("e-status"), Core.STATUSES, Core.STATUS_LABELS, false);
+  fillSelect($("e-git"), Core.GIT_STATES, Core.GIT_LABELS, false);
+  fillSelect($("e-backup"), Core.BACKUP_STATES, Core.BACKUP_LABELS, false);
+
+  function badgeClass(state) {
+    return state === "yes" ? "ok" : state === "partial" ? "warn" : "bad";
+  }
+
+  function renderStats() {
+    var s = Core.summarize(projects);
+    var items = [
+      [s.total, "專案總數"],
+      [s.byStatus.active, "進行中"],
+      [s.byGit.yes, "已 Git 化"],
+      [s.byGit.no, "未 Git 化"],
+      [s.byBackup.yes, "已備份"],
+      [s.byBackup.no, "未備份"]
+    ];
+    $("stats").innerHTML = items.map(function (it) {
+      return '<div class="stat"><b>' + it[0] + "</b><span>" + esc(it[1]) + "</span></div>";
+    }).join("");
+  }
+
+  function render() {
+    renderStats();
+    var visible = Core.filterProjects(projects, {
+      query: $("q").value,
+      status: $("f-status").value,
+      git: $("f-git").value,
+      backup: $("f-backup").value
+    });
+    $("count").textContent = "顯示 " + visible.length + " / " + projects.length + " 個專案";
+    $("empty").hidden = visible.length !== 0;
+    $("list").innerHTML = visible.map(function (p) {
+      var tags = p.tags.map(function (t) {
+        return '<span class="badge">#' + esc(t) + "</span>";
+      }).join("");
+      return (
+        '<article class="card">' +
+          "<h2>" + esc(p.name) + "</h2>" +
+          (p.description ? "<p>" + esc(p.description) + "</p>" : "") +
+          '<div class="badges">' +
+            '<span class="badge">' + esc(Core.STATUS_LABELS[p.status]) + "</span>" +
+            '<span class="badge ' + badgeClass(p.git) + '">' + esc(Core.GIT_LABELS[p.git]) + "</span>" +
+            '<span class="badge ' + badgeClass(p.backup) + '">' + esc(Core.BACKUP_LABELS[p.backup]) + "</span>" +
+            tags +
+          "</div>" +
+          '<div class="meta">id：' + esc(p.id) +
+            (p.path ? "<br>路徑：" + esc(p.path) : "") +
+            (p.updatedAt ? "<br>更新：" + esc(p.updatedAt) : "") +
+          "</div>" +
+          '<div class="row">' +
+            '<button type="button" class="secondary" data-edit="' + esc(p.id) + '">編輯</button>' +
+            '<button type="button" class="danger" data-del="' + esc(p.id) + '">刪除</button>' +
+          "</div>" +
+        "</article>"
+      );
+    }).join("");
+  }
+
+  ["q", "f-status", "f-git", "f-backup"].forEach(function (id) {
+    $(id).addEventListener("input", render);
+    $(id).addEventListener("change", render);
+  });
+
+  function openEditor(project) {
+    editingId = project ? project.id : null;
+    $("editor-title").textContent = project ? "編輯專案" : "新增專案";
+    $("e-id").value = project ? project.id : "";
+    $("e-id").disabled = !!project;
+    $("e-name").value = project ? project.name : "";
+    $("e-desc").value = project ? project.description : "";
+    $("e-status").value = project ? project.status : "active";
+    $("e-git").value = project ? project.git : "no";
+    $("e-backup").value = project ? project.backup : "no";
+    $("e-updated").value = project ? project.updatedAt : new Date().toISOString().slice(0, 10);
+    $("e-path").value = project ? project.path : "";
+    $("e-tags").value = project ? project.tags.join(", ") : "";
+    $("editor").hidden = false;
+    $("editor").scrollIntoView({ behavior: "smooth", block: "start" });
+    $("e-name").focus();
+  }
+
+  function closeEditor() {
+    $("editor").hidden = true;
+    editingId = null;
+  }
+
+  $("btn-add").addEventListener("click", function () { openEditor(null); });
+  $("btn-cancel").addEventListener("click", closeEditor);
+
+  $("form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var name = $("e-name").value.trim();
+    if (!name) { showMsg("名稱必填。", true); return; }
+    projects = Core.upsertProject(projects, {
+      id: editingId || $("e-id").value,
+      name: name,
+      description: $("e-desc").value,
+      status: $("e-status").value,
+      git: $("e-git").value,
+      backup: $("e-backup").value,
+      tags: $("e-tags").value,
+      path: $("e-path").value,
+      updatedAt: $("e-updated").value
+    });
+    save(); closeEditor(); render();
+    showMsg("已儲存「" + name + "」（本機 localStorage）。");
+  });
+
+  $("list").addEventListener("click", function (ev) {
+    var editId = ev.target.getAttribute && ev.target.getAttribute("data-edit");
+    var delId = ev.target.getAttribute && ev.target.getAttribute("data-del");
+    if (editId) {
+      var found = projects.filter(function (p) { return p.id === editId; })[0];
+      if (found) openEditor(found);
+    } else if (delId) {
+      var target = projects.filter(function (p) { return p.id === delId; })[0];
+      if (target && window.confirm("刪除「" + target.name + "」？此動作只影響本機資料。")) {
+        projects = Core.removeProject(projects, delId);
+        save(); render();
+        showMsg("已刪除「" + target.name + "」。");
+      }
+    }
+  });
+
+  $("btn-export").addEventListener("click", function () {
+    var text = Core.serializeDataset(projects, new Date().toISOString());
+    var blob = new Blob([text], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "engineering-dashboard-" + new Date().toISOString().slice(0, 10) + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    showMsg("已匯出 " + projects.length + " 個專案為 JSON。");
+  });
+
+  $("file-import").addEventListener("change", function (ev) {
+    var file = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    file.text().then(function (text) {
+      var imported = Core.parseDataset(text);
+      if (!window.confirm("匯入將取代目前 " + projects.length + " 個專案（新資料 " + imported.length + " 個），繼續？")) return;
+      projects = imported;
+      save(); closeEditor(); render();
+      showMsg("已匯入 " + imported.length + " 個專案。");
+    }).catch(function (err) {
+      showMsg("匯入失敗：" + err.message, true);
+    });
+  });
+
+  $("btn-reset").addEventListener("click", function () {
+    if (!window.confirm("還原為虛構範例資料？目前本機編輯將被取代。")) return;
+    projects = Core.SAMPLE_PROJECTS.slice();
+    save(); closeEditor(); render();
+    showMsg("已還原範例資料。");
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>
